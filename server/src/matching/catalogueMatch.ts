@@ -291,7 +291,12 @@ async function scoreAndStore(
           leadText: row.lead_text ?? null,
           leadDays: row.lead_days ?? null,
         },
-        { runId: options.runId ?? null, sourceUrl: row.url, renderedWith: row.rendered_with },
+        {
+          runId: options.runId ?? null,
+          sourceUrl: row.url,
+          renderedWith: row.rendered_with,
+          seenAt: row.fetched_at,
+        },
       );
       result.priced += 1;
     }

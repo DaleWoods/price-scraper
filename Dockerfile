@@ -33,4 +33,11 @@ ENV NODE_ENV=production
 EXPOSE 3001
 
 # Migrations run on boot (see server/src/index.ts), so there is no release step.
-CMD ["npm", "start"]
+#
+# Started through server/start.sh rather than "npm start", for two reasons
+# measured on 24 December 2026. "npm start" keeps two idle copies of npm in
+# memory for the life of the app — about 110 MB of a 512 MB server. And on a
+# small server Node's memory settings decide how fast competitors can be read:
+# the script sets them, which took a full read from 54 pages a minute to 83.
+# "npm start" still works for running the built app on a desk.
+CMD ["sh", "server/start.sh"]

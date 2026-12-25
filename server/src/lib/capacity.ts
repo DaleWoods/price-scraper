@@ -1,5 +1,6 @@
 import { readFileSync } from 'node:fs';
 import { totalmem } from 'node:os';
+import { getHeapStatistics } from 'node:v8';
 
 /**
  * How hard the app can work, from how much memory its server has.
@@ -47,3 +48,16 @@ export const capacity = {
   /** Pages open in the browser at the same time, across everything. */
   browserPages: smallServer ? 1 : 2,
 };
+
+/**
+ * The most memory Node will let its own heap grow to, in megabytes.
+ *
+ * Worth being able to see, because Node does not always notice a container's
+ * limit by itself: version 22 under a plain memory limit has been seen
+ * planning for 8 GB inside 512 MB, and was killed for running out.
+ * server/start.sh sets it to well under the server's memory. A figure at or
+ * above `capacity.memoryMb` means the app was not started that way.
+ */
+export function heapLimitMb(): number {
+  return Math.round(getHeapStatistics().heap_size_limit / 1024 / 1024);
+}

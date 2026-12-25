@@ -13,7 +13,7 @@ import { Alert, Card } from '../components/ui';
  */
 
 /** Shown at the foot of the page so staleness is visible rather than assumed. */
-const GUIDE_UPDATED = '16 November 2026 (night)';
+const GUIDE_UPDATED = '25 December 2026';
 
 function Section({
   id,
@@ -125,7 +125,11 @@ export function GuidePage() {
           downloaded again.{' '}
           <strong>Check every product now</strong> then checks the whole range at every competitor. That
           is the long one — hours the first time, while each competitor's product pages are read — and it
-          is what the nightly job does by itself once switched on in Admin. Results are on{' '}
+          is what the nightly job does by itself once it is switched on, which is a setting in Render
+          rather than a button here (Admin → Nightly job says how). Leave this page open on a
+          computer that stays awake while it runs: on the free hosting plan the app goes to sleep when
+          nobody is using it (see <em>Things that will bite you</em>). If the app is restarted or goes
+          to sleep part-way, the check carries on by itself when it is back. Results are on{' '}
           <strong>All products</strong>.
         </Term>
         <p className="small muted" style={{ marginBottom: 0 }}>
@@ -437,6 +441,14 @@ export function GuidePage() {
           it without a barcode or reference we can match, which is never guessed at.
           <br />
           <br />
+          <strong>System status → Server memory</strong> says how much memory the server has, and
+          the cap the app puts on its own working memory so that it stays inside it. It should read
+          something like <em>512 MB — the app's working memory is capped at 275 MB</em>. If it says
+          the app <em>has not been told this limit</em>, the app can run out of memory part-way
+          through a long check and be restarted by the hosting platform — report that rather than
+          live with it.
+          <br />
+          <br />
           <strong>Nightly job</strong> is the one to check first if anything looks out of date. It
           collects the day's feeds and then scans competitors, in that order, so the catalogue is
           current before any price is compared. The panel says plainly when it last ran — and warns
@@ -655,12 +667,40 @@ export function GuidePage() {
           check that Detail column before assuming the scan failed.
         </Alert>
         <Alert tone="info" title="The first full run against a competitor takes hours — that is the catalogue being read">
-          A competitor lists somewhere between four and nine thousand product pages. They are read
-          one at a time, about one every two seconds, so the first complete read of the five largest
-          takes around four and a half hours with all of them running side by side. It only happens
-          once: after that a night's work is the matched products (for today's price), any pages new
-          to their sitemap, and a seventh of the rest. Watch progress under Admin → Competitor
-          catalogues rather than waiting on the run.
+          A competitor lists somewhere between four and eight thousand product pages — in December
+          2026, Beaverbrooks about 7,800, Ernest Jones about 7,100 and Fraser Hart about 4,300. Each
+          competitor's pages are read one at a time, with a pause of at least a second after every
+          page, so the first complete read of all three should take four to five hours with the three
+          running side by side. It only happens once: after that a night's work is the matched
+          products (for today's price), any pages new to their sitemap, and a seventh of the rest.
+          Watch progress under Admin → Competitor catalogues rather than waiting on the run.
+          <br />
+          <br />
+          That figure comes from a test server held to the free hosting plan's limits (512 MB of
+          memory, a tenth of a processor) on 25 December 2026, reading saved copies of real product
+          pages: about 90 pages a minute across the three. The same test before the changes made
+          that week managed under 7 a minute — two days of reading rather than an evening — with the
+          app unable to answer anything for up to 14 seconds at a time. What limits it now is the
+          pause left between requests to each competitor, not the server. The live app has not yet
+          completed a full read, so treat four to five hours as the expectation, not a promise.
+        </Alert>
+        <Alert tone="warn" title="On the free hosting plan the app goes to sleep when nobody is using it">
+          Render's free plan stops the app after 15 minutes without anybody using it, and starts it
+          again — which takes about a minute — the next time somebody opens it. A check that is
+          running when it stops is cut off. It carries on by itself about a minute after the app is
+          back, from what it had already read; you do not need to press anything. (It gives up if it
+          was cut off more than a day ago, or has been cut off a dozen times in a day — press{' '}
+          <strong>Check every product now</strong> again then. A check you limited yourself on Scrape
+          runs is not picked up.)
+          <br />
+          <br />
+          But nothing at all happens while the app is asleep. So for a check that takes hours, leave
+          Check prices or All products open in a browser on a computer that stays awake. The page
+          asks for progress every few seconds, and that counts as the app being used. A phone or
+          laptop that goes to sleep stops asking. The nightly job is caught by the same thing:
+          nobody is using the app at three in the morning, so on the free plan it only runs if the
+          app happens to be awake then, or is opened within four hours
+          afterwards. A paid plan does not sleep.
         </Alert>
         <Alert tone="info" title="A retailer's own stock number is not a mismatch">
           Ernest Jones and H.Samuel publish their own stock number where the manufacturer's
@@ -691,13 +731,15 @@ export function GuidePage() {
           question rather than a verdict on the retailer, and it is worth re-checking before writing
           a source off.
         </Alert>
-        <Alert tone="warn" title="'Cannot reach the API' can mean the server is mid-restart">
-          The hosting platform restarts the app if it stops answering its health check for long
-          enough — most often after a long-running scrape has used up the container's resources.
-          While that restart is in progress, a page load can get a plain "server unavailable"
-          response instead of real data, which shows here as a short, clear error rather than
-          anything from the failed page itself. Waiting a minute and reloading is usually all that
-          is needed; if it persists, that is worth reporting, not something to work around.
+        <Alert tone="warn" title="'Cannot reach the API' can mean the server is waking up or mid-restart">
+          On the free hosting plan the app is asleep until somebody opens it, and takes about a
+          minute to wake. The platform also restarts the app if it stops answering its health check
+          for long enough, or uses more memory than it is allowed — which is what happened on
+          17 November 2026, when every competitor was read at once. Either way a page load can get a
+          plain "server unavailable" response instead of real data, which shows here as a short,
+          clear error rather than anything from the failed page itself. Waiting a minute and
+          reloading is usually all that is needed; if it persists, that is worth reporting, not
+          something to work around.
         </Alert>
         <Alert tone="info" title="The price trend chart has one real line and one reference line">
           Competitor prices accumulate a genuine history — every observation is kept, so the chart's

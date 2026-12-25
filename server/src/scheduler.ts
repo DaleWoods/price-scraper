@@ -3,7 +3,7 @@ import { env } from './config/env.js';
 import { query } from './db/pool.js';
 import { logger } from './lib/logger.js';
 import { ingestFeedsFromSource } from './import/feedIngest.js';
-import { startRun } from './scraping/runner.js';
+import { getActiveRunId, startRun } from './scraping/runner.js';
 
 /**
  * The nightly job: collect today's feeds, then scan competitors.
@@ -184,6 +184,13 @@ export async function runNightlyJob(): Promise<{ feeds: string; scan: string }> 
   // Deliberately not conditional on the feed import succeeding. A stale
   // catalogue is a much smaller problem than a night with no competitor
   // prices at all, and yesterday's products are still broadly the right ones.
+  const underWay = getActiveRunId();
+  if (underWay !== null) {
+    // Most likely one that a restart cut off and the app has picked up again.
+    // It is doing what this job came to do, so it is not a failure.
+    summary.scan = `run #${underWay} was already checking`;
+    return summary;
+  }
   const run = await startRun({ mode: 'both', trigger: 'scheduled' });
   summary.scan = `run #${run.id} started`;
 

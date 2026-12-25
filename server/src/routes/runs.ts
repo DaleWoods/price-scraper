@@ -139,7 +139,11 @@ runsRouter.post('/', async (req, res) => {
       productId,
       productIds,
       forceHarvest,
-      trigger: 'manual',
+      // "Check every product now": everything, everywhere, no cap. Recorded as
+      // such so that one cut off by a restart can be carried on with, which a
+      // run somebody limited on Scrape runs should not be.
+      trigger:
+        mode === 'both' && !competitorId && !limit && !productId && !productIds ? 'full' : 'manual',
     });
     res.status(202).json({ run, ...(unresolvedSkus.length > 0 ? { unresolvedSkus } : {}) });
   } catch (err) {

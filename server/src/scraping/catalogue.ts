@@ -108,13 +108,29 @@ export function isProductUrl(competitor: Competitor, url: string): boolean {
   } catch {
     return false;
   }
-  try {
-    return new RegExp(pattern).test(path);
-  } catch {
-    // A broken pattern in a config file must not silently empty the catalogue.
-    logger.warn('catalogue', `[${competitor.slug}] productUrlPattern is not a valid expression; ignoring it`);
-    return true;
+  const expression = productPattern(competitor.slug, pattern);
+  return expression ? expression.test(path) : true;
+}
+
+/**
+ * Each pattern compiled once. This is asked of every address in a sitemap and
+ * every link on every page read — hundreds of thousands of times in a check.
+ */
+const productPatterns = new Map<string, RegExp | null>();
+
+function productPattern(slug: string, pattern: string): RegExp | null {
+  let expression = productPatterns.get(pattern);
+  if (expression === undefined) {
+    try {
+      expression = new RegExp(pattern);
+    } catch {
+      // A broken pattern in a config file must not silently empty the catalogue.
+      logger.warn('catalogue', `[${slug}] productUrlPattern is not a valid expression; ignoring it`);
+      expression = null;
+    }
+    productPatterns.set(pattern, expression);
   }
+  return expression;
 }
 
 /**
@@ -307,10 +323,17 @@ function classifyFailure(kind: string): Exclude<CatalogueStatus, 'ok'> {
  * read is therefore also searched for links to product pages, and any not yet
  * known join the list to be read. Only links to the same site that look like
  * product pages are kept, and never more than 150 from one page.
+ *
+ * `alreadySent` is the links this reading of the catalogue has already passed
+ * on. Every product page links to much the same few dozen others — the rest
+ * of the range, "you may also like" — and sending those to the database again
+ * for each of several thousand pages was a round trip per page that changed
+ * nothing.
  */
 export async function rememberLinkedProducts(
   competitor: Competitor,
   page: Pick<FetchedPage, 'html' | 'finalUrl'>,
+  alreadySent?: Set<string>,
 ): Promise<number> {
   let host: string;
   try {
@@ -332,8 +355,8 @@ export async function rememberLinkedProducts(
       /* not a usable address */
     }
   }
-  if (found.size === 0) return 0;
-  const urls = [...found];
+  const urls = alreadySent ? [...found].filter((url) => !alreadySent.has(url)) : [...found];
+  if (urls.length === 0) return 0;
   const { rowCount } = await query(
     `INSERT INTO competitor_urls (competitor_id, url, slug)
      SELECT $1, u.url, u.slug FROM unnest($2::text[], $3::text[]) AS u(url, slug)
@@ -341,6 +364,9 @@ export async function rememberLinkedProducts(
      WHERE competitor_urls.last_seen_at < now() - interval '1 day'`,
     [competitor.id, urls, urls.map((url) => slugWords(url))],
   );
+  // Only once they are safely stored: a link whose write failed is offered
+  // again by the next page that carries it.
+  if (alreadySent) for (const url of urls) alreadySent.add(url);
   return rowCount ?? 0;
 }
 
@@ -386,6 +412,7 @@ export async function harvestCatalogue(
   let httpSuccesses = 0;
   let browserSuccesses = 0;
   let unreadDone = 0;
+  const linksSent = new Set<string>();
 
   // Pages are read by as many workers as this competitor allows at once (see
   // pagesAtOnce). The rate limiter still spaces every request to the site, so
@@ -410,7 +437,7 @@ export async function harvestCatalogue(
         escalate: !(httpSuccesses >= HTTP_PROVEN_AFTER && browserSuccesses === 0),
       });
       await recordCatalogueListing(competitor.id, url, page, listing);
-      await rememberLinkedProducts(competitor, page).catch(() => undefined);
+      await rememberLinkedProducts(competitor, page, linksSent).catch(() => undefined);
       if (page.renderedWith === 'http') httpSuccesses += 1;
       else browserSuccesses += 1;
       blockStreak = 0;

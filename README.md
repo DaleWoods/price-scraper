@@ -428,7 +428,20 @@ Render: **New → Blueprint**, point it at this repository.
 | Health check path | `/api/health` |
 | Instance type | **Starter or larger** — Chromium exceeds the free plan's memory |
 
-There is no build or start command to set: the Dockerfile defines both.
+There is no build or start command to set: the Dockerfile defines both. It
+starts the app through `server/start.sh`, which starts Node directly (not
+through `npm`, which would hold about 110 MB of memory idle) and sets Node's
+memory to suit the size of the server. Leave Render's own "Docker Command"
+setting empty so that script is what runs. **Admin → System status → Server
+memory** shows the result on the running app.
+
+> **On the free plan** the app has a tenth of a processor and is put to sleep
+> after 15 minutes with nobody using it. A full read of the three competitors
+> is expected to take four to five hours (measured on a test server with those
+> limits, not yet on the live app), and only runs while the app is awake — an
+> open Check prices or All products page keeps it so. A check cut off by a
+> restart or by sleeping carries on by itself afterwards. A paid plan does not
+> sleep. See `server/bench/README.md` for how the pace was measured.
 
 > **Keep the image tag and the Playwright version in step.** The tag in the
 > Dockerfile must match the `playwright` version resolved in
@@ -785,3 +798,4 @@ commit as any user-visible change** — see `CLAUDE.md`.
 | `docs/competitor-data-sources-brief.md` | A one-pager for the business on where competitor prices come from and the affiliate-feed route |
 | `docs/plan-1…5-*.md` | Implementation plans from an earlier round. All five are delivered; kept for the reasoning behind the choices |
 | `web/src/pages/GuidePage.tsx` | The in-app user guide |
+| `server/bench/README.md` | How to time a catalogue read on a server the size of the live one, and what it showed |

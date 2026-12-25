@@ -21,8 +21,8 @@ import { lookupRouter } from './routes/lookup.js';
 import { closeBrowser, warnIfBrowsersPathMisconfigured } from './scraping/browser.js';
 import { syncCompetitorsToDatabase } from './scraping/competitorRegistry.js';
 import { fetchMissingLogos } from './competitors/logos.js';
-import { markInterruptedRuns } from './scraping/runner.js';
-import { capacity } from './lib/capacity.js';
+import { markInterruptedRuns, resumeInterruptedCheck } from './scraping/runner.js';
+import { capacity, heapLimitMb } from './lib/capacity.js';
 import { resumeBatches } from './services/lookupBatch.js';
 
 const app = express();
@@ -75,9 +75,14 @@ async function start(): Promise<void> {
   // separate release step; it is a no-op once the schema is current.
   await runMigrations();
   await syncCompetitorsToDatabase();
+  // The heap limit is logged because it is the difference between Node tidying
+  // up in time and the server being killed for running out: started through
+  // server/start.sh it is well under the server's memory, and a figure at or
+  // above it means Node has not been told how small the server is.
   logger.info(
     'server',
-    `memory ${capacity.memoryMb} MB: reading ${capacity.competitorsAtOnce} competitor(s) at once, ` +
+    `memory ${capacity.memoryMb} MB (Node heap limit ${heapLimitMb()} MB): reading ` +
+      `${capacity.competitorsAtOnce} competitor(s) at once, ` +
       `${capacity.pagesPerSite} page(s) each, ${capacity.browserPages} browser page(s)`,
   );
   // Runs and lists cut off by the last restart: the runs are marked stopped,
@@ -98,6 +103,14 @@ async function start(): Promise<void> {
     // Started only once the port is bound: a scan that begins before the
     // health check can answer makes the platform think the deploy failed.
     startScheduler();
+    // A check of every product that the restart cut off carries on by itself.
+    // Not straight away: on the free plan the app has usually just been woken
+    // by somebody opening a page, and they should get it first.
+    setTimeout(() => {
+      void resumeInterruptedCheck().catch((err) =>
+        logger.warn('runner', `could not carry on with the interrupted check: ${(err as Error).message}`),
+      );
+    }, 45_000).unref();
   });
 
   const shutdown = async (signal: string): Promise<void> => {

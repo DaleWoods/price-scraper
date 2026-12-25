@@ -381,8 +381,104 @@ describe('refKey', () => {
   });
 });
 
+/**
+ * What labelledReference did before it was rewritten for speed (24 December
+ * 2026), kept here as the yardstick: write every candidate element out in
+ * full, strip the tags, and look for a label at the start. The rewrite must
+ * find the same reference on any page; this is how that is held to.
+ */
+function labelledReferenceAsFirstWritten(html: string): string | null {
+  const labels =
+    /^(?:Model Number|Model No\.?|Manufacturer(?:'s)? (?:Part Number|Reference)|Reference Number|Ref\. No\.?|MPN|Product code|Code)\s*[:#]?\s*([A-Za-z0-9][A-Za-z0-9.\-/]{3,30})(?=\s|<|$)/;
+  const $ = cheerio.load(html);
+  let found: string | null = null;
+  $('li, dd, dt, p, span, div, td, tr').each((_, element) => {
+    if (found) return false;
+    const text = ($.html(element) ?? '')
+      .replace(/<[^>]+>/g, ' ')
+      .replace(/&nbsp;|&#160;/g, ' ')
+      .replace(/\s+/g, ' ')
+      .trim();
+    if (text.length > 80) return undefined;
+    const value = text.match(labels)?.[1];
+    if (value && /[0-9]/.test(value)) found = value;
+    return undefined;
+  });
+  return found;
+}
+
 describe('labelledReference', () => {
   const read = (html: string) => labelledReference(html, cheerio.load(html));
+  /** The same, on the tree the quick parser builds, which is the one pages are normally read from. */
+  const readQuick = (html: string) => labelledReference(html, cheerio.load(html, { xml: { xmlMode: false } }));
+
+  it('treats a non-breaking space between label and value as a space', () => {
+    const html = '<ul><li>Model Number:&nbsp;AT2511-55E</li></ul>';
+    assert.equal(read(html), 'AT2511-55E');
+    assert.equal(readQuick(html), 'AT2511-55E');
+  });
+
+  it('reads a short labelled line inside a long section, but not a long line', () => {
+    const filler = 'Lorem ipsum dolor sit amet consectetur adipiscing elit sed do eiusmod tempor incididunt ut labore. ';
+    const inside = `<div>${filler}<span>MPN: H70405740</span>${filler}</div>`;
+    assert.equal(read(inside), 'H70405740');
+    assert.equal(readQuick(inside), 'H70405740');
+    const tooLong = `<p>Code AB1234 ${filler}</p>`;
+    assert.equal(read(tooLong), null);
+    assert.equal(readQuick(tooLong), null);
+  });
+
+  it('takes the first labelled line in page order', () => {
+    const html = '<div><p>Product code: FIRST-001</p><p>MPN: SECOND-002</p></div>';
+    assert.equal(read(html), 'FIRST-001');
+    assert.equal(readQuick(html), 'FIRST-001');
+  });
+
+  it('finds what the first version found, on thousands of made-up pages', () => {
+    const labels = ['Model Number', 'Model No.', 'MPN', 'Code', 'Product code', 'Supplier Code', 'Ref. No.', 'Item #', 'Reference Number'];
+    const values = ['AT2511-55E', 'H70405740', 'WSSA0062', '210.30.42', 'abc', '12', 'L3.781.4/96', 'NOdigits'];
+    const joins = [': ', ' ', ':&nbsp;', ' # ', '\n   ', '', ' <!-- note --> ', ' - '];
+    const filler = ['Watch Brand', 'Citizen', 'In stock', 'x'.repeat(90), 'Free delivery on orders over £50 '];
+    let seed = 20261224;
+    const random = (below: number) => {
+      seed = (seed * 1664525 + 1013904223) >>> 0;
+      return Math.floor((seed / 4294967296) * below);
+    };
+    const pick = <T,>(from: T[]): T => from[random(from.length)]!;
+    const text = (): string => {
+      switch (random(4)) {
+        case 0: return pick(filler);
+        case 1: return pick(labels);
+        case 2: return pick(values);
+        default: return pick(labels) + pick(joins) + pick(values);
+      }
+    };
+    // Properly nested HTML, in shapes both parsers read the same way.
+    const element = (depth: number): string => {
+      const inner = (): string => {
+        let out = '';
+        for (let count = random(4); count >= 0; count -= 1) out += depth > 0 && random(3) === 0 ? element(depth - 1) : ` ${text()} `;
+        return out;
+      };
+      switch (random(5)) {
+        case 0: return `<div class="x">${inner()}</div>`;
+        case 1: return `<span>${inner()}</span>`;
+        case 2: return `<ul><li>${inner()}</li><li>${inner()}</li></ul>`;
+        case 3: return `<table><tbody><tr><td>${inner()}</td><td>${inner()}</td></tr></tbody></table>`;
+        default: return `<dl><dt>${text()}</dt><dd>${inner()}</dd></dl>`;
+      }
+    };
+    let withReference = 0;
+    for (let round = 0; round < 4000; round += 1) {
+      const html = `<html><body>${element(3)}${element(2)}</body></html>`;
+      const expected = labelledReferenceAsFirstWritten(html);
+      if (expected) withReference += 1;
+      assert.equal(read(html), expected, `careful parser: ${html}`);
+      assert.equal(readQuick(html), expected, `quick parser: ${html}`);
+    }
+    // The comparison only means something if both answers occur often.
+    assert.ok(withReference > 400 && withReference < 3600, `${withReference} of 4000 pages had a reference`);
+  });
 
   it('reads "Model Number" split across two elements, as Ernest Jones and H.Samuel show it', () => {
     const html = '<ul><li class="spec"><span>Model Number: </span> AT2511-55E </li><li><span>Watch Brand: </span> Citizen</li></ul>';

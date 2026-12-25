@@ -841,9 +841,9 @@ function FeedsCard() {
         </ul>
       )}
       {!report && !error && (
-        <p className="small muted" style={{ margin: 0 }}>
-          This also happens every night on its own, followed by a check of every product, when the nightly job is
-          switched on in Admin. Use the buttons to do it now.
+        <p className="small muted" style={{ margin: 'var(--sp-3) 0 0' }}>
+          Once the nightly job is switched on (Admin → Nightly job says how), this happens every night on its own,
+          followed by a check of every product. Until then, use the buttons.
         </p>
       )}
     </Card>

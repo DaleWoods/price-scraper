@@ -35,6 +35,9 @@ for problems that have actually happened, with the real numbers.
   the scrolled state instead.
 - Clear test fixtures out of the database when finished. Leaving fake products
   or fake logos behind is worse than not testing.
+- A claim about speed or memory is measured with `server/bench`, in the
+  server's own image held to the plan's limits — not on a development machine,
+  which has forty times the processor.
 
 ## Facts worth not rediscovering
 
@@ -745,3 +748,141 @@ for problems that have actually happened, with the real numbers.
   described differently in two places is how a meeting stops trusting all of
   them, so the answer to "how much is this based on" has to be identical
   wherever it is read.
+- **On the free plan the app's own work, not the pause between requests, used to
+  set the pace of a full check.** Render's free instance has 512 MB and a tenth
+  of a processor (Render's own figures). Reading one competitor page cost about
+  0.2 seconds of processor time at full speed — two seconds on a tenth of one,
+  with the whole app unable to answer anything meanwhile — so three competitors
+  together managed under 7 pages a minute, where the polite pacing (one page at
+  a time per site, a second's pause after each) allows about 105. Measured with
+  `server/bench`, in the server's own image held to those limits, replaying
+  thirty saved real pages for three minutes: **6.9 pages a minute before, 91
+  after — a steady 100 once warmed up** (25 December 2026). Each stand-in site
+  saw the same thing both times: one request at a time, never under 1.7 seconds
+  apart. The pause is now what sets the pace, so the only way left to go faster
+  is to ask competitors for pages faster, which is the owner's decision and not
+  a tuning knob. `pagesPerSite` on a small server is not a free win either:
+  0.08 of the 0.1 of a processor is already in use. The live app has **not**
+  yet done a full read; the first should take four to five hours for the three
+  competitors' ~19,100 pages.
+- **Pages are parsed the quick way first, and the careful way for a second
+  opinion.** `cheerio.load(html)` uses parse5, which repairs HTML as a browser
+  does and took 60–180 ms on these pages (0.6–1.6 MB, mostly script). With
+  `{ xml: { xmlMode: false } }` cheerio uses htmlparser2: 3–15 ms. The two
+  build the same tree for well-formed HTML. `extractListing` reads the quick
+  tree, and reads again with parse5 whenever the quick read fails, so "there is
+  no price here" is always parse5's verdict. A quick read that *succeeds* can
+  still be wrong where a browser would have repaired the HTML (a stock message
+  only a `table > tbody > tr` selector finds), and that looks fine — so the
+  first page of every competitor after a start, and one in a hundred after
+  that, is read both ways. A disagreement uses the careful reading, logs what
+  differed ("the quick page reader disagreed"), and reads that competitor the
+  careful way until the app restarts. Do not remove either safety net, and use
+  `readListingWith('quick' | 'careful', …)` when comparing the two: through
+  `extractListing` the check hides the difference you are looking for.
+  Compared with the original code before this shipped: 330 readings of 30 real
+  pages, 840 of real pages with their structured data removed or broken, and
+  89,000 of generated pages. The only difference on well-formed HTML is a title
+  broken across two lines, which now reads as one.
+- **What is inside a `<noscript>` or `<iframe>` is not on the page.** parse5
+  treats it as text, as a browser running scripts does; htmlparser2 parses it
+  as markup, so a "Sale" badge or an "Out of stock" line put there for browsers
+  without JavaScript would have been read as real. `indexPage` empties those
+  elements before anything is read. All three competitors have none that
+  matters today (Fraser Hart's hold stylesheets and a tracking frame).
+- **Never measure an element by writing it out.** `labelledReference` used
+  `$.html(element)` on every li/dd/dt/p/span/div/td/tr to see whether its text
+  was a short labelled line. Nearly every element is a container, so the page
+  was written out once per level of nesting: 230 ms a page on Fraser Hart, two
+  thirds of the time spent reading it. It is now one pass that adds up each
+  element's text (`shortElements`), and only elements holding 7–80 characters
+  that open with M, R, P or C are read as a line. `identifiers.test.ts` keeps
+  the first version as a yardstick and compares the two on 4,000 generated
+  pages. Add a label to `REFERENCE_LABELS` and its first letter must go in
+  `LABEL_FIRST_LETTERS` and in the yardstick's copy of the pattern.
+- **A selector is only put to the selector engine if the page could match it.**
+  `pageIndex.ts` walks the page once, noting every tag, class, id and attribute
+  name, and collecting the `h1`s, the JSON-LD scripts, `dl dt` and `table tr`.
+  `couldMatch` then rules out a fallback selector that names something the page
+  does not contain — which is nearly all of them on a site whose JSON-LD reads
+  fine — instead of walking five thousand elements two dozen times to learn
+  that. The one thing it must never do is say no to a selector that matches;
+  `pageIndex.test.ts` holds it to the real engine for every selector in every
+  competitor config, on both parsers. When it cannot tell — a negation, an
+  attribute that may be absent, an invalid selector — it must answer yes.
+  Price and barcode selectors are also only consulted when JSON-LD did not
+  supply the value they are the fallback for.
+- **`visibleText` in leadTime.ts is one walk and must equal the four regex
+  passes it replaced.** Each pass copied a page of up to 1.5 MB. The test
+  compares the two on 40,000 awkward inputs (unclosed tags, comments inside
+  tags, `</SCRIPT >`); keep that test if the function is touched.
+- **Every full scan of the page text costs about half a millisecond per
+  megabyte, and there are a dozen of them** (one per regular expression over
+  `page.html`). A plain-text pre-check before an expression is not free: four
+  `includes()` calls measured slower than the expression they guarded. Measure
+  before adding one.
+- **The app is started by `server/start.sh`, not `npm start`, and the script
+  sets Node's memory.** Two measured reasons. `npm start` (which runs a second
+  `npm`) leaves two idle npm processes in memory, about 110 MB of the 512. And
+  on a fraction of a processor Node's defaults are slow: its helper threads for
+  tidying memory took 40% of the processor time, and its small default
+  short-lived space meant constant sorting. `--max-semi-space-size=32
+  --single-threaded-gc` took the new code from 54 to 83 pages a minute in the
+  server image, at the cost of memory (117 MB in use → 265 MB), which is why
+  the heap limit is set lower than Node would pick (35% of the server; 128 MB
+  was tried and was slower, 230 MB no faster). The two tuning flags are V8's
+  and an unknown flag stops Node starting, so the script tries them first and
+  leaves them off if refused. The boot log and Admin → System status show the
+  resulting limit ("512 MB — the app's working memory is capped at 275 MB":
+  179 MB of long-lived heap plus 96 MB of short-lived).
+- **Node 24 notices a container's memory limit; Node 22 under a bare cgroup did
+  not.** In the server image (Node 24) `heap_size_limit` in a 512 MB container
+  is 259 MB without any flag. On the development sandbox (Node 22, a cgroup
+  made by hand) it was 8 GB, and the original code was killed for running out
+  of memory within a minute. A benchmark run outside the server image can
+  therefore mislead about memory in either direction: run it in the image.
+- **Render's free plan puts the app to sleep after 15 minutes with no incoming
+  request, and takes about a minute to wake** (Render's FAQ; 750 free hours a
+  month across the workspace). A sleeping app runs nothing: the nightly timer in
+  `scheduler.ts` cannot fire, and a check in progress is cut off. An open Check
+  prices or All products page asks for progress every three seconds, which is
+  what keeps a long check alive. Whether to keep the app awake some other way,
+  or pay for a plan that does not sleep, is the owner's decision and was put to
+  them on 25 December 2026.
+- **A check of every product carries on by itself after a restart.** Lists always
+  did (`resumeBatches`); a full check used to be marked "Stopped when the app
+  restarted" and simply stop, although the owner had been told it resumed.
+  `resumeInterruptedCheck` (runner.ts) runs 45 seconds after the port is bound:
+  if the newest full check was cut off by a restart within the last day, it
+  starts another with `trigger = 'resumed'`. What makes it cheap is
+  `freshSince`: pages and prices read in the last 12 hours are used as they
+  stand. A full check is recognised by its trigger — `full` (the button),
+  `scheduled`, `resumed` — so the button's runs must keep being recorded as
+  `full`, and a run somebody limited on Scrape runs as `manual`. It stops after
+  twelve in a day, so a check that itself brings the app down cannot do so for
+  ever. The nightly job stands aside if a check is already going.
+- **A price is as old as the page it was read from.** A match priced from a
+  stored catalogue page passes the page's `fetched_at` as `seenAt`; recording
+  it as "now" made a price read hours earlier look fresh.
+- **A test that starts a check of every product must switch the real competitors
+  off first**, and back on in `after` — it covers every enabled competitor, and
+  would otherwise go out to their live sites. `resumeCheck.test.ts` does this;
+  every other runner test is scoped by `competitorId`.
+- **The rate limiter gives turns strictly one after another.** `withRateLimit`
+  used to let every caller read the next free moment, sleep until it, and only
+  then move it on. Two callers arriving while one was already waiting read the
+  same moment and sent their requests together — pairs 0.2 seconds apart where
+  the site was promised a second, found 24 December 2026 by the benchmark's
+  stand-in sites recording what they were actually sent. It only happens where
+  two pages are read at once (`pagesPerSite` is 2 on a server with over about
+  1 GB; the free plan reads one at a time and never did it), which is exactly
+  the case that would arrive unnoticed with a bigger plan. Now each caller
+  waits for the one before it to *begin*, and the next moment is counted from
+  when a request really began, so a timer firing late cannot shorten the gap.
+  `rateLimiter.test.ts` reproduces the fault with two readers side by side. A
+  test that fires all its requests at once does **not** reproduce it — the
+  first version of that test passed against the broken code.
+- **Saved competitor pages must never be committed.** The benchmark needs real
+  pages to mean anything, and they live outside the repository: they are the
+  retailers' content and a megabyte each. `server/bench/README.md` says how to
+  fetch a few politely and how to run the comparison.

@@ -332,4 +332,38 @@ describe('competitor catalogue', { skip: !DATABASE_URL && 'DATABASE_URL not set'
     assert.equal(blockedSite.requests.length, 5, 'pages after the fifth refusal must not be requested');
     assert.match(result.detail ?? '', /refused 5 pages in a row/);
   });
+
+  it('passes a page\'s links to the database once per reading, not once for every page that repeats them', async () => {
+    const { rememberLinkedProducts } = await import('../src/scraping/catalogue.ts');
+    const { rows } = await query<Parameters<typeof harvestCatalogue>[0]>(
+      'SELECT * FROM competitors WHERE id = $1',
+      [competitorId],
+    );
+    const competitor = rows[0]!;
+    const from = `${standIn.origin}/p/some-watch`;
+    const known = async () =>
+      (
+        await query<{ url: string }>(
+          `SELECT url FROM competitor_urls WHERE competitor_id = $1 AND url LIKE '%/p/linked-%' ORDER BY url`,
+          [competitorId],
+        )
+      ).rows.map((row) => row.url);
+
+    // Every product page carries the same "you may also like" links.
+    const alsoLike = '<a href="/p/linked-one">One</a> <a href="/p/linked-two">Two</a> <a href="/watches/divers">Divers</a>';
+    const sent = new Set<string>();
+
+    assert.equal(await rememberLinkedProducts(competitor, { html: alsoLike, finalUrl: from }, sent), 2);
+    assert.deepEqual(await known(), [`${standIn.origin}/p/linked-one`, `${standIn.origin}/p/linked-two`]);
+    assert.equal(sent.size, 2, 'only links to product pages are remembered');
+
+    // The next page repeats them and adds one: only the new one is passed on.
+    const nextPage = `${alsoLike} <a href="/p/linked-three">Three</a>`;
+    assert.equal(await rememberLinkedProducts(competitor, { html: nextPage, finalUrl: from }, sent), 1);
+    assert.equal((await known()).length, 3);
+
+    // And a page with nothing new asks nothing of the database at all.
+    assert.equal(await rememberLinkedProducts(competitor, { html: alsoLike, finalUrl: from }, sent), 0);
+    assert.equal(sent.size, 3);
+  });
 });

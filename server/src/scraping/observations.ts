@@ -39,13 +39,19 @@ export interface ObservationTarget {
 export async function recordPriceObservation(
   target: ObservationTarget,
   observed: ObservedPrice,
-  context: { runId: number | null; sourceUrl: string; renderedWith: string | null },
+  context: {
+    runId: number | null;
+    sourceUrl: string;
+    renderedWith: string | null;
+    /** When the page was read, if that was not just now: a price is as old as the page it came from. */
+    seenAt?: Date | string | null;
+  },
 ): Promise<void> {
   await query(
     `INSERT INTO price_observations
        (product_id, competitor_id, match_id, scrape_run_id, price, was_price, currency,
-        promo, in_stock, availability_text, source_url, rendered_with, lead_text, lead_days)
-     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)`,
+        promo, in_stock, availability_text, source_url, rendered_with, lead_text, lead_days, observed_at)
+     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, coalesce($15::timestamptz, now()))`,
     [
       target.productId,
       target.competitorId,
@@ -63,6 +69,7 @@ export async function recordPriceObservation(
       context.renderedWith,
       observed.leadText ?? null,
       observed.leadDays ?? null,
+      context.seenAt ?? null,
     ],
   );
 

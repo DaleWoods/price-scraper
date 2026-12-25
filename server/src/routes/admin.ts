@@ -12,6 +12,7 @@ import { isFeedSourceConfigured, listFeedDirectory } from '../import/feedSource.
 import { runNightlyJob, schedulerStatus } from '../scheduler.js';
 import { isAnyRunInFlight } from '../scraping/runner.js';
 import { startAfresh } from '../services/startAfresh.js';
+import { capacity, heapLimitMb } from '../lib/capacity.js';
 
 export const adminRouter: Router = Router();
 
@@ -92,6 +93,8 @@ export interface SystemStatus {
   observations: { total: number; lastObservedAt: string | null };
   runs: { total: number; lastRunAt: string | null; lastRunStatus: string | null };
   schema: { migrations: string[]; appliedAt: string | null };
+  /** The server's memory, and how much of it Node may use for its own heap (see lib/capacity.ts). */
+  server: { memoryMb: number; heapLimitMb: number };
 }
 
 /**
@@ -202,6 +205,7 @@ adminRouter.get('/status', async (_req, res, next) => {
         migrations: schema.rows.map((row) => row.filename),
         appliedAt: schema.rows.at(-1)?.applied_at ?? null,
       },
+      server: { memoryMb: capacity.memoryMb, heapLimitMb: heapLimitMb() },
     };
 
     res.json(status);

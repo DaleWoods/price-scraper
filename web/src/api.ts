@@ -603,6 +603,8 @@ export interface SystemStatus {
   observations: { total: number; lastObservedAt: string | null };
   runs: { total: number; lastRunAt: string | null; lastRunStatus: string | null };
   schema: { migrations: string[]; appliedAt: string | null };
+  /** The server's memory, and how much of it the app itself may use. */
+  server?: { memoryMb: number; heapLimitMb: number };
 }
 
 export interface LogoRefreshResult {

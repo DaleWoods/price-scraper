@@ -385,6 +385,16 @@ function SystemStatusSection({
                 : `${status.catalogue.delisted} (not scanned)`
             }
           />
+          {status.server && (
+            <Detail
+              label="Server memory"
+              value={
+                status.server.heapLimitMb < status.server.memoryMb
+                  ? `${status.server.memoryMb} MB — the app's working memory is capped at ${status.server.heapLimitMb} MB`
+                  : `${status.server.memoryMb} MB — the app has not been told this limit`
+              }
+            />
+          )}
         </div>
 
         <details style={{ marginTop: 'var(--sp-4)' }}>

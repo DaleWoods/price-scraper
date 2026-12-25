@@ -65,6 +65,12 @@ export interface StartRunOptions {
    * runs together never ask a competitor for pages any faster.
    */
   exclusive?: boolean;
+  /**
+   * This run carries on a check of every product that a restart cut off (see
+   * resumeInterruptedCheck). What was read shortly before the restart is used
+   * as it stands instead of being asked for a second time.
+   */
+  resuming?: boolean;
 }
 
 let activeRunId: number | null = null;
@@ -83,6 +89,9 @@ let activeRunId: number | null = null;
  */
 let runStarting = false;
 
+/** What a run is left saying when the app stopped underneath it. */
+const CUT_OFF = 'Stopped when the app restarted.';
+
 /**
  * Mark runs the app was working on when it last stopped as stopped. A run
  * lives in this process; after a restart nothing is running it, and one left
@@ -90,11 +99,76 @@ let runStarting = false;
  */
 export async function markInterruptedRuns(): Promise<number> {
   const { rowCount } = await query(
-    `UPDATE scrape_runs SET status = 'failed', finished_at = now(),
-            error = coalesce(error, 'Stopped when the app restarted.')
+    `UPDATE scrape_runs SET status = 'failed', finished_at = now(), error = coalesce(error, $1)
      WHERE status = 'running'`,
+    [CUT_OFF],
   );
   return rowCount ?? 0;
+}
+
+/**
+ * How a check of every product is recorded as having been started: by a person
+ * pressing the button, by the nightly job, or by the app itself carrying on
+ * with one that was cut off.
+ */
+const FULL_CHECK_TRIGGERS = ['full', 'scheduled', 'resumed'];
+
+/** A check cut off longer ago than this is history: the next one starts afresh. */
+const RESUME_WITHIN_HOURS = 24;
+
+/**
+ * No more than this many in that time. Each one normally gets a little
+ * further than the last, but if it is the check itself that brings the app
+ * down, carrying on for ever would only bring it down again for ever.
+ */
+const MAX_RESUMES = 12;
+
+/** A page or price read this recently is not read again by a run that is carrying on. */
+const RESUME_FRESH_HOURS = 12;
+
+/**
+ * Carry on with a check of every product that the last restart cut off.
+ *
+ * A first full check takes hours, and on the free hosting plan the app is
+ * put to sleep whenever nobody has used it for 15 minutes, and restarted by
+ * every update to it. A list picked itself up again afterwards; a check of
+ * every product simply stopped, and somebody had to notice and press the
+ * button again. Every page already read is kept, so carrying on costs little.
+ *
+ * Only the newest check counts: if one has finished since, there is nothing
+ * to carry on with. Returns null when there is nothing to do.
+ */
+export async function resumeInterruptedCheck(): Promise<ScrapeRun | null> {
+  const { rows } = await query<{
+    id: number;
+    status: string;
+    error: string | null;
+    recent: boolean;
+    resumes: number;
+  }>(
+    `SELECT id, status, error,
+            started_at > now() - make_interval(hours => $2) AS recent,
+            (SELECT count(*)::int FROM scrape_runs
+             WHERE trigger = 'resumed' AND started_at > now() - make_interval(hours => $2)) AS resumes
+     FROM scrape_runs
+     WHERE trigger = ANY($1::text[])
+     ORDER BY id DESC LIMIT 1`,
+    [FULL_CHECK_TRIGGERS, RESUME_WITHIN_HOURS],
+  );
+  const last = rows[0];
+  if (!last || last.status !== 'failed' || last.error !== CUT_OFF || !last.recent) return null;
+  if (last.resumes >= MAX_RESUMES) {
+    logger.warn(
+      'runner',
+      `run ${last.id} was cut off by a restart, but checks have already been picked up ${last.resumes} times ` +
+        `in ${RESUME_WITHIN_HOURS} hours; not carrying on again by itself`,
+    );
+    return null;
+  }
+  // Somebody, or the nightly job, got there first.
+  if (activeRunId !== null || runStarting) return null;
+  logger.info('runner', `run ${last.id} was cut off by a restart; carrying on with it`);
+  return await startRun({ mode: 'both', trigger: 'resumed', resuming: true });
 }
 
 /** True while any run, a full check or a single product's, is still working. */
@@ -299,6 +373,8 @@ async function executeRun(
     // competitor it would multiply by however many are enabled, which is
     // exactly the number nobody thinks about when setting a ceiling.
     const unblockerBudget = new UnblockerBudget();
+    // Carrying on after a restart: what was read shortly before it still stands.
+    const freshSince = options.resuming ? new Date(Date.now() - RESUME_FRESH_HOURS * 3_600_000) : null;
     const barcodesBefore = productIds ? await barcodesOf(productIds) : new Map<number, string | null>();
 
     const results = await mapWithConcurrency(competitors, COMPETITOR_CONCURRENCY, (competitor) =>
@@ -310,6 +386,7 @@ async function executeRun(
         productIds,
         options.forceHarvest,
         unblockerBudget,
+        freshSince,
       ),
     );
 
@@ -463,6 +540,8 @@ async function runCompetitor(
   productIds: number[] | null,
   forceHarvest: boolean | undefined,
   unblockerBudget: UnblockerBudget,
+  /** Set when carrying on after a restart: what was read since then is not read again. */
+  freshSince: Date | null = null,
 ): Promise<{ ok: number; errored: number; skipped: number }> {
   let ok = 0;
   let errored = 0;
@@ -478,8 +557,15 @@ async function runCompetitor(
   // page it reads, and the pass at the end picks up whatever is left.
   if (productIds == null && (mode === 'prices' || mode === 'both')) {
     updateCompetitorProgress(runId, competitor.slug, { stage: 'repricing' });
-    const known = await scrapeConfirmedMatches(runId, competitor, limit, null, unblockerBudget, (done, total) =>
-      updateCompetitorProgress(runId, competitor.slug, { pricesChecked: done, pricesTotal: total }),
+    const known = await scrapeConfirmedMatches(
+      runId,
+      competitor,
+      limit,
+      null,
+      unblockerBudget,
+      (done, total) =>
+        updateCompetitorProgress(runId, competitor.slug, { pricesChecked: done, pricesTotal: total }),
+      freshSince,
     );
     ok += known.ok;
     errored += known.errored;
@@ -591,7 +677,7 @@ async function runCompetitor(
     const matched = await matchFromCatalogue(competitor, {
       runId,
       productIds,
-      priceIfReadSince: smallList ? null : runStartedAt,
+      priceIfReadSince: smallList ? null : (freshSince ?? runStartedAt),
     });
     updateCompetitorProgress(runId, competitor.slug, (entry) => {
       entry.matched += matched.byIdentifier;
@@ -665,6 +751,8 @@ async function runCompetitor(
       limit,
       productIds,
       unblockerBudget,
+      undefined,
+      freshSince,
     );
     ok += result.ok;
     errored += result.errored;
@@ -786,6 +874,8 @@ async function scrapeConfirmedMatches(
   productIds: number[] | null,
   unblockerBudget: UnblockerBudget,
   onProgress?: (done: number, total: number) => void,
+  /** Leave out matches already priced since then, by whatever run (see StartRunOptions.resuming). */
+  freshSince: Date | null = null,
 ): Promise<{ ok: number; errored: number }> {
   const { rows: matches } = await query<MatchRow>(
     `SELECT m.id AS match_id, m.product_id, m.competitor_id, m.competitor_url,
@@ -806,9 +896,15 @@ async function scrapeConfirmedMatches(
          SELECT 1 FROM price_observations po
          WHERE po.match_id = m.id AND po.scrape_run_id = $3
        )
+       -- Or, when carrying on after a restart, priced shortly before it.
+       AND ($4::timestamptz IS NULL OR NOT EXISTS (
+         SELECT 1 FROM price_observations po
+         WHERE po.product_id = m.product_id AND po.competitor_id = m.competitor_id
+           AND po.match_id = m.id AND po.observed_at >= $4
+       ))
      ORDER BY m.id
      ${limit ? 'LIMIT ' + Number(limit) : ''}`,
-    [competitor.id, productIds, runId],
+    [competitor.id, productIds, runId, freshSince],
   );
 
   let ok = 0;

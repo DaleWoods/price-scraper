@@ -96,12 +96,101 @@ export function leadFromPhrase(phrase: string | null | undefined): LeadTime | nu
 const STATED =
   /(?:estimated (?:delivery|dispatch)|deliver(?:y|ed)\s+(?:is\s+|time\s+(?:is\s+)?)?(?:with)?in|dispatch(?:ed)?\s+(?:with)?in|lead[ -]?time|made to order|special order|ships?\s+(?:with)?in|available (?:with)?in)[^.<>!?]{0,60}?\b(\d{1,2}(?:\s*(?:-|–|—|to)\s*\d{1,2})?\s*(?:weeks?|months?|working days?|business days?|days?))\b/i;
 
-function visibleText(html: string): string {
-  return html
-    .replace(/<script[\s\S]*?<\/script>|<style[\s\S]*?<\/style>|<!--[\s\S]*?-->/gi, ' ')
-    .replace(/<[^>]+>/g, ' ')
-    .replace(/&nbsp;|&#160;/g, ' ')
-    .replace(/\s+/g, ' ');
+/**
+ * Where the first closing tag of that name — "</script>", in any mix of
+ * capitals — at or after `from` ends, or -1 when there is none.
+ */
+function closingTagEnd(html: string, name: 'script' | 'style', from: number): number {
+  let at = html.indexOf('</', from);
+  while (at >= 0) {
+    const nameEnd = at + 2 + name.length;
+    if (html.charCodeAt(nameEnd) === 62 /* > */ && html.slice(at + 2, nameEnd).toLowerCase() === name) {
+      return nameEnd + 1;
+    }
+    at = html.indexOf('</', at + 2);
+  }
+  return -1;
+}
+
+/**
+ * Where the script, style block or comment that opens at `at` (a "<") ends, or
+ * -1 when none opens there or it is never closed.
+ */
+function hiddenBlockEnd(html: string, at: number): number {
+  const next = html.charCodeAt(at + 1);
+  if (next === 33 /* ! */) {
+    if (!html.startsWith('<!--', at)) return -1;
+    const end = html.indexOf('-->', at + 4);
+    return end < 0 ? -1 : end + 3;
+  }
+  if (next !== 115 /* s */ && next !== 83 /* S */) return -1;
+  const word = html.slice(at + 1, at + 7).toLowerCase();
+  if (word === 'script') return closingTagEnd(html, 'script', at + 7);
+  if (word.startsWith('style')) return closingTagEnd(html, 'style', at + 6);
+  return -1;
+}
+
+/**
+ * Where the tag that opens at `at` (a "<") ends: after the next ">" with at
+ * least one character before it. A script, style block or comment met on the
+ * way counts as a single character, as it would once it had been blanked out.
+ * -1 when this "<" opens no tag.
+ */
+function tagEnd(html: string, at: number): number {
+  let from = at + 1;
+  let inside = 0;
+  let close = html.indexOf('>', from);
+  for (;;) {
+    // Looked for again only once passed: a long run of stray "<" would
+    // otherwise search the rest of the page afresh for every one of them.
+    if (close >= 0 && close < from) close = html.indexOf('>', from);
+    if (close < 0) return -1;
+    const open = html.indexOf('<', from);
+    if (open < 0 || open > close) {
+      inside += close - from;
+      return inside > 0 ? close + 1 : -1;
+    }
+    inside += open - from + 1;
+    const blockEnd = hiddenBlockEnd(html, open);
+    from = blockEnd >= 0 ? blockEnd : open + 1;
+  }
+}
+
+/**
+ * The page as a shopper reads it: scripts, style blocks, comments and tags
+ * each replaced by a space, and every run of white space by one space.
+ *
+ * Written as one walk from "<" to "<" rather than as four search-and-replace
+ * passes, each of which made a fresh copy of a page that can be a megabyte
+ * and a half. It gives exactly what those passes gave —
+ *
+ *     html.replace(/<script[\s\S]*?<\/script>|<style[\s\S]*?<\/style>|<!--[\s\S]*?-->/gi, ' ')
+ *         .replace(/<[^>]+>/g, ' ')
+ *         .replace(/&nbsp;|&#160;/g, ' ')
+ *         .replace(/\s+/g, ' ')
+ *
+ * — and leadTime.test.ts holds it to that on thousands of awkward inputs.
+ */
+export function visibleText(html: string): string {
+  const kept: string[] = [];
+  let from = 0;
+  // Past the last ">" nothing can be a tag, a script or a comment any more.
+  const lastClose = html.lastIndexOf('>');
+  let at = html.indexOf('<');
+  while (at >= 0 && at < lastClose) {
+    let end = hiddenBlockEnd(html, at);
+    if (end < 0) end = tagEnd(html, at);
+    if (end < 0) {
+      // Not a tag at all ("a < b"): it stays in the text.
+      at = html.indexOf('<', at + 1);
+      continue;
+    }
+    kept.push(html.slice(from, at), ' ');
+    from = end;
+    at = html.indexOf('<', end);
+  }
+  kept.push(html.slice(from));
+  return kept.join('').replace(/&nbsp;|&#160;/g, ' ').replace(/\s+/g, ' ');
 }
 
 export interface LeadTimeContext {

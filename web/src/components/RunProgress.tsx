@@ -215,16 +215,24 @@ export function RunProgressPanel({
         <p className="xs muted" style={{ margin: 0 }}>
           For each brand on your list, every page the competitor has for that brand is read, then matched exactly by
           barcode or reference. Pages are kept, so the next list with the same brands is much quicker. Prices fill in
-          below as each brand finishes; you can leave this page and come back.
+          below as each brand finishes. You can leave this page and come back — but on the free hosting plan the app
+          goes to sleep once nobody has had it open for 15 minutes, and the list then waits until it is next opened.
         </p>
       )}
       {running && progress.kind !== 'list' && (
-        <p className="xs muted" style={{ margin: 0 }}>
-          Runs on the server — you can leave this page and come back. Prices appear in the table as each competitor
-          finishes. Each competitor starts by re-checking today's price of every product already matched there, so
-          overnight price changes come in first. Then it reads their range for products not yet found — slow the first
-          time, much quicker after, because only their new pages and a seventh of the rest need reading again.
-        </p>
+        <>
+          <p className="small" style={{ margin: 0 }}>
+            <strong>Leave this page open on a computer that stays awake.</strong> On the free hosting plan the app goes
+            to sleep once nobody has had it open for 15 minutes, and the check waits. Open it again and the check
+            carries on by itself from where it had got to.
+          </p>
+          <p className="xs muted" style={{ margin: 0 }}>
+            Prices appear in the table as each competitor finishes. Each competitor starts by re-checking today's price
+            of every product already matched there, so overnight price changes come in first. Then it reads their range
+            for products not yet found — slow the first time, much quicker after, because only their new pages and a
+            seventh of the rest need reading again.
+          </p>
+        </>
       )}
     </div>
   );

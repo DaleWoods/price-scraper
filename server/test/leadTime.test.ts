@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
-import { leadFromDate, leadFromPhrase, parseDayMonth, readLeadTime } from '../src/scraping/leadTime.ts';
+import { leadFromDate, leadFromPhrase, parseDayMonth, readLeadTime, visibleText } from '../src/scraping/leadTime.ts';
 
 // Wednesday 18 November 2026, 21:30 — after every retailer's next-day cut-off.
 const now = new Date('2026-11-18T21:30:00Z');
@@ -96,5 +96,58 @@ describe('a delivery date as a lead time', () => {
   it('reads a day and month, rolling into next year when needed', () => {
     assert.equal(parseDayMonth('Friday 20th November.', now)?.toISOString().slice(0, 10), '2026-11-20');
     assert.equal(parseDayMonth('Monday 4th January', new Date('2026-12-28T10:00:00Z'))?.toISOString().slice(0, 10), '2027-01-04');
+  });
+});
+
+describe('the text of a page as a shopper reads it', () => {
+  /**
+   * How it was first written: four passes over the page, each making a fresh
+   * copy. The single walk that replaced it for speed must give exactly this,
+   * awkward HTML included.
+   */
+  const asFirstWritten = (html: string) =>
+    html
+      .replace(/<script[\s\S]*?<\/script>|<style[\s\S]*?<\/style>|<!--[\s\S]*?-->/gi, ' ')
+      .replace(/<[^>]+>/g, ' ')
+      .replace(/&nbsp;|&#160;/g, ' ')
+      .replace(/\s+/g, ' ');
+
+  it('drops scripts, styles, comments and tags, and closes up white space', () => {
+    const html =
+      '<p>Estimated <b>delivery</b>&nbsp;for this model<!-- note --> is\n  1-2 weeks.</p>' +
+      '<script>var days = "30 days";</script><STYLE>p { color: red }</STYLE><p>a < b</p>';
+    assert.equal(visibleText(html), ' Estimated delivery for this model is 1-2 weeks. a ');
+    assert.equal(visibleText(html), asFirstWritten(html));
+  });
+
+  it('is not brought to a standstill by a page full of stray angle brackets', () => {
+    // Searching the rest of the page again for every "<" would make this
+    // thousands of millions of steps — minutes, on the server.
+    const stray = '<'.repeat(300_000);
+    const began = Date.now();
+    assert.equal(visibleText(`${stray}b>Delivered in 3 days`), ' Delivered in 3 days');
+    assert.equal(visibleText(`3 days ${stray}`).length, 7 + stray.length);
+    assert.ok(Date.now() - began < 5_000, `took ${Date.now() - began} ms`);
+  });
+
+  it('matches the four-pass version on awkward and broken HTML', () => {
+    const pieces = [
+      '<', '>', '<script', '<SCRIPT>', '</script>', '</SCRIPT>', '</script >', '<style', '<Style>', '</style>',
+      '<!--', '-->', '<!-', '->', '--', '!', ' ', '  ', '\n', '\t', 'a', 'b', 'text', '&nbsp;', '&#160;', '\u00a0',
+      '<b>', '</b>', '<br/>', '<a href="x>y">', '<>', '< >', 's', 'S', 'script', 'style', '/', '<s', '<st', '<scr',
+      '<!---->', '<!-->', '=', '"',
+    ];
+    let seed = 12345;
+    const random = () => {
+      seed = (seed * 1664525 + 1013904223) >>> 0;
+      return seed / 4294967296;
+    };
+    for (let round = 0; round < 40000; round += 1) {
+      let html = '';
+      for (let count = 1 + Math.floor(random() * 14); count > 0; count -= 1) {
+        html += pieces[Math.floor(random() * pieces.length)];
+      }
+      assert.equal(visibleText(html), asFirstWritten(html), JSON.stringify(html));
+    }
   });
 });
