@@ -457,6 +457,11 @@ memory** shows the result on the running app.
 > open Check prices or All products page keeps it so. A check cut off by a
 > restart or by sleeping carries on by itself afterwards. A paid plan does not
 > sleep. See `server/bench/README.md` for how the pace was measured.
+>
+> Render suspends every free app in an account once their 750 hours for the
+> month are used up, until the 1st, and says it may suspend one that sends a
+> lot of traffic, which a full read does. Do not keep the database on Render's
+> free plan either: it is deleted 44 days after it is made.
 
 > **Keep the image tag and the Playwright version in step.** The tag in the
 > Dockerfile must match the `playwright` version resolved in

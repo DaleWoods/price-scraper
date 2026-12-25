@@ -807,6 +807,15 @@ for problems that have actually happened, with the real numbers.
   what keeps a long check alive. Whether to keep the app awake some other way,
   or pay for a plan that does not sleep, is the owner's decision and was put to
   them on 25 December 2026.
+- **Render can suspend a free app itself.** From its page on free apps
+  (render.com/docs/free, read 25 December 2026): once a workspace's 750 free
+  hours for the month are used up, every free app in it is suspended until the
+  1st; and it "may suspend a Free web service that initiates an uncommonly high
+  volume of traffic over the public internet", which is put right by moving to a
+  paid plan. A full check asks for about 19,100 pages. The live app was found
+  suspended on 25 December 2026, and why is not known. The same page says a free
+  Render database closes 30 days after it is made and is deleted 14 days later.
+  Which provider holds the live database is not recorded in this repository.
 - **A check of every product carries on by itself after a restart.** Lists always
   did (`resumeBatches`); a full check used to be marked "Stopped when the app
   restarted" and simply stop, although the owner had been told it resumed.

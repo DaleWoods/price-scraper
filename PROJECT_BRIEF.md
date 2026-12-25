@@ -124,10 +124,10 @@ test copy with the same limits as the live one it should take four to five
 hours the first time, and much less after that. Until it has been run, the
 figures cover only the products somebody has looked up.
 
-Two things follow from the hosting. The app is on a free plan, which goes to
-sleep when nobody is using it, so the nightly run is not switched on. A plan
-that stays awake costs from about $7 a month; that is a decision for after the
-first full check has worked.
+The app is on a free hosting plan, with two consequences. It goes to sleep when
+nobody is using it, so the nightly run is not switched on. And the host says it
+may suspend free apps that send a lot of traffic, which a full check does. A
+plan that stays awake costs from about $7 a month; no decision has been made.
 
 Eight more competitors are set up and switched off. They will be considered once
 the three have been proven.
