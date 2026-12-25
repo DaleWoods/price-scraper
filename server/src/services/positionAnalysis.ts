@@ -1,18 +1,14 @@
 import { query } from '../db/pool.js';
 
 /**
- * Where we sit in the market, in aggregate.
- *
- * The comparison and movement pages are per product, which is the right unit
- * for someone about to change a price. This is the unit for someone deciding
- * a range or negotiating with a supplier: not "this watch is £40 dearer" but
- * "we are above the market on three quarters of TAG Heuer, and the gap is
- * widening".
+ * Our prices against competitors' across a whole range: how many products are
+ * cheaper with us, cheaper with them or the same, by brand, category and
+ * competitor.
  *
  * Two conventions carried over from comparison.ts so the numbers agree with
- * every other page: a sub-penny difference is level rather than a spurious
- * "higher", and a percentage gap is always relative to *our* price, because
- * "they are 20% cheaper" naturally means 20% of what we charge.
+ * every other page: a sub-penny difference is the same price rather than a
+ * spurious "higher", and a percentage gap is always relative to *our* price,
+ * because "they are 20% cheaper" naturally means 20% of what we charge.
  */
 
 export interface PositionBreakdown {
@@ -23,13 +19,13 @@ export interface PositionBreakdown {
   lower: number;
   equal: number;
   higher: number;
-  /** Share of compared products where a competitor beats us, 0–100. */
+  /** Share of compared products where a competitor is cheaper than us, 0–100. */
   higherPct: number;
   /** Median gap in pounds. Negative means we are cheaper. */
   medianGapAbs: number | null;
   /** Median gap as a percentage of our price. Negative means we are cheaper. */
   medianGapPct: number | null;
-  /** The single widest gap against us, for spotting an outlier worth a look. */
+  /** The single widest gap where a competitor is cheaper than us. */
   worstGapAbs: number | null;
   worstGapSku: string | null;
 }
@@ -45,14 +41,11 @@ export interface PositionTrendPoint {
 }
 
 /**
- * The position split by whether the comparison was like for like.
+ * The same comparison, split by who was running a sale.
  *
- * This is the figure that decides whether the headline can be trusted. A range
- * that looks healthy because we are mid-sale against competitors at full price
- * is not in a healthy position — it is in a temporary one, and it reverts the
- * week the promotion ends. Equally, being beaten largely by rivals who are
- * themselves on promotion is a different problem from being beaten at their
- * regular price.
+ * "We are cheaper" is a different statement when it is only true because we
+ * are mid-sale, or when it holds against competitors who are. The four rows
+ * always add up to the overall figure.
  */
 export interface BasisSplit {
   basis: 'like_for_like' | 'ours_promotional' | 'theirs_promotional' | 'both_promotional';
@@ -120,13 +113,7 @@ function toBreakdown(row: BreakdownRow, fallbackKey = 'Unspecified'): PositionBr
  * not a competitive position, it is a listing.
  */
 const BEST_PER_PRODUCT = `
-  WITH latest AS (
-    SELECT DISTINCT ON (po.product_id, po.competitor_id)
-           po.product_id, po.competitor_id, po.price, po.in_stock, po.promo
-    FROM price_observations po
-    ORDER BY po.product_id, po.competitor_id, po.observed_at DESC
-  ),
-  pairs AS (
+  WITH pairs AS (
     SELECT p.id AS product_id,
            p.internal_sku,
            nullif(btrim(p.brand), '')    AS brand,
@@ -137,8 +124,8 @@ const BEST_PER_PRODUCT = `
            l.price  AS their_price,
            l.promo IS TRUE AS theirs_promotional
     FROM products p
-    JOIN fascia_prices fp ON fp.product_id = p.id AND fp.fascia_id = $1
-    JOIN latest l ON l.product_id = p.id
+    JOIN our_live_prices fp ON fp.product_id = p.id AND fp.fascia_id = $1
+    JOIN current_competitor_prices l ON l.product_id = p.id
     WHERE p.delisted_at IS NULL
       AND fp.price IS NOT NULL
       AND l.price IS NOT NULL
@@ -201,17 +188,16 @@ export async function getPositionAnalysis(fasciaId: number): Promise<PositionAna
     [fasciaId],
   );
 
-  // Products we price but nobody has a price for — the blind spot behind every
-  // percentage above, and the reason coverage is reported alongside position.
+  // Products we price and no competitor does: none of the figures above
+  // describe them, so how many there are is reported beside those figures.
   const { rows: uncoveredRows } = await query<{ uncovered: string }>(
     `SELECT count(*)::text AS uncovered
      FROM products p
-     JOIN fascia_prices fp ON fp.product_id = p.id AND fp.fascia_id = $1
+     JOIN our_live_prices fp ON fp.product_id = p.id AND fp.fascia_id = $1
      WHERE p.delisted_at IS NULL
        AND fp.price IS NOT NULL
        AND NOT EXISTS (
-         SELECT 1 FROM price_observations po
-         WHERE po.product_id = p.id AND po.price IS NOT NULL
+         SELECT 1 FROM current_competitor_prices po WHERE po.product_id = p.id
        )`,
     [fasciaId],
   );
@@ -274,19 +260,20 @@ async function getBasisSplit(fasciaId: number): Promise<BasisSplit[]> {
 }
 
 /**
- * How our position has moved, week by week.
+ * The same comparison as it stood at the end of each week.
  *
- * Reconstructed rather than stored: for each week, each competitor's price is
- * the last one observed on or before that week, and our price is the last one
- * recorded in `fascia_price_history` on or before it, falling back to what we
- * charge now for products whose price has not changed since history began.
+ * Rebuilt rather than stored: each competitor's price is the last one read by
+ * then, and ours is the last one recorded in `fascia_price_history` by then, or
+ * what we charge now if our price has not changed since that record began. So
+ * the earliest weeks understate how much our own side was moving, and the page
+ * says so.
  *
- * That fallback is the honest weak point. Our own price history only starts
- * from when the trigger was added, so early weeks assume our current price
- * applied then. It is right for the great majority of products — most prices
- * do not move week to week — but it means the earliest points understate how
- * much *our* side of the gap was moving. The UI says so rather than drawing a
- * confident line over it.
+ * Out of stock is judged on that last reading, like everywhere else: the last
+ * price they *had stock at* could be months older than the week in question.
+ *
+ * One lookup by index for each price wanted. Working forwards from every price
+ * ever read took 80 seconds on a year of nightly checks (20,000 products, 1.08
+ * million prices), which is to say the page never opened.
  */
 async function getPositionTrend(fasciaId: number, weeks = 12): Promise<PositionTrendPoint[]> {
   const { rows } = await query<{
@@ -297,39 +284,42 @@ async function getPositionTrend(fasciaId: number, weeks = 12): Promise<PositionT
     higher: string;
   }>(
     `WITH weeks AS (
-       SELECT generate_series(
-         date_trunc('week', now()) - ($2::int - 1) * interval '1 week',
-         date_trunc('week', now()),
-         interval '1 week'
-       ) AS week_start
+       SELECT week_start, week_start + interval '1 week' AS week_end
+         FROM generate_series(
+           date_trunc('week', now()) - ($2::int - 1) * interval '1 week',
+           date_trunc('week', now()),
+           interval '1 week'
+         ) AS week_start
      ),
-     priced AS (
-       SELECT p.id AS product_id, fp.price AS current_price
-       FROM products p
-       JOIN fascia_prices fp ON fp.product_id = p.id AND fp.fascia_id = $1
-       WHERE p.delisted_at IS NULL AND fp.price IS NOT NULL
+     pairs AS MATERIALIZED (
+       SELECT fp.product_id, fp.price AS price_now, l.competitor_id
+         FROM our_live_prices fp
+         JOIN products p ON p.id = fp.product_id AND p.delisted_at IS NULL
+         JOIN current_competitor_prices l ON l.product_id = fp.product_id
+        WHERE fp.fascia_id = $1
+     ),
+     theirs AS (
+       SELECT w.week_start, w.week_end, pairs.product_id, pairs.price_now, min(seen.price) AS their_price
+         FROM weeks w
+        CROSS JOIN pairs
+        CROSS JOIN LATERAL (
+          SELECT po.price, po.in_stock FROM competitor_prices po
+           WHERE po.product_id = pairs.product_id AND po.competitor_id = pairs.competitor_id
+             AND po.observed_at <= w.week_end
+           ORDER BY po.observed_at DESC LIMIT 1
+        ) seen
+        WHERE seen.in_stock IS DISTINCT FROM FALSE
+        GROUP BY w.week_start, w.week_end, pairs.product_id, pairs.price_now
      ),
      snapshots AS (
-       SELECT w.week_start,
-              pr.product_id,
-              COALESCE(
-                (SELECT h.price FROM fascia_price_history h
-                  WHERE h.product_id = pr.product_id AND h.fascia_id = $1
-                    AND h.recorded_at <= w.week_start + interval '1 week'
-                  ORDER BY h.recorded_at DESC LIMIT 1),
-                pr.current_price
-              ) AS our_price,
-              (SELECT min(x.price) FROM (
-                 SELECT DISTINCT ON (po.competitor_id) po.price
-                 FROM price_observations po
-                 WHERE po.product_id = pr.product_id
-                   AND po.observed_at <= w.week_start + interval '1 week'
-                   AND po.price IS NOT NULL
-                   AND po.in_stock IS DISTINCT FROM FALSE
-                 ORDER BY po.competitor_id, po.observed_at DESC
-               ) x) AS their_price
-       FROM weeks w
-       CROSS JOIN priced pr
+       SELECT theirs.week_start, theirs.their_price,
+              CASE WHEN held.id IS NULL THEN theirs.price_now ELSE held.price END AS our_price
+         FROM theirs
+         LEFT JOIN LATERAL (
+           SELECT h.id, h.price FROM fascia_price_history h
+            WHERE h.product_id = theirs.product_id AND h.fascia_id = $1 AND h.recorded_at <= theirs.week_end
+            ORDER BY h.recorded_at DESC LIMIT 1
+         ) held ON TRUE
      )
      SELECT to_char(week_start, 'YYYY-MM-DD') AS week_start,
             count(*)::text AS compared,
@@ -337,7 +327,7 @@ async function getPositionTrend(fasciaId: number, weeks = 12): Promise<PositionT
             count(*) FILTER (WHERE abs(our_price - their_price) <= 0.005)::text AS equal,
             count(*) FILTER (WHERE our_price > their_price + 0.005)::text AS higher
      FROM snapshots
-     WHERE their_price IS NOT NULL AND our_price IS NOT NULL
+     WHERE our_price IS NOT NULL
      GROUP BY week_start
      ORDER BY week_start`,
     [fasciaId, weeks],

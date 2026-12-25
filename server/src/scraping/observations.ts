@@ -80,7 +80,11 @@ export async function recordPriceObservation(
   // Every alert call is caught and logged rather than awaited bare: a failed
   // alert write must never lose a price that was read successfully. The price
   // is the valuable part.
-  await syncUndercutAlerts(target.productId, target.competitorId, observed.price).catch((err) => {
+  //
+  // A price nobody can buy at is not undercutting us: the same rule as every
+  // page that counts who is cheaper.
+  const buyable = observed.inStock === false ? null : observed.price;
+  await syncUndercutAlerts(target.productId, target.competitorId, buyable).catch((err) => {
     logger.warn('runner', `alert sync failed for ${target.internalSku}: ${(err as Error).message}`);
   });
 

@@ -46,7 +46,7 @@ adminRouter.get('/catalogues', async (_req, res, next) => {
     const { rows: matched } = await query<{ competitor_id: number; matched: number }>(
       `SELECT m.competitor_id, count(DISTINCT m.product_id)::int AS matched
        FROM product_matches m JOIN products p ON p.id = m.product_id
-       WHERE m.status = 'confirmed' AND p.delisted_at IS NULL
+       WHERE m.status = 'confirmed' AND m.flagged_at IS NULL AND p.delisted_at IS NULL
        GROUP BY m.competitor_id`,
     );
     const matchedBy = new Map(matched.map((row) => [Number(row.competitor_id), row.matched]));
@@ -78,18 +78,18 @@ adminRouter.get('/catalogues', async (_req, res, next) => {
 
 export interface SystemStatus {
   catalogue: {
+    /** On sale at one of our sites at least. */
     products: number;
-    withPrice: number;
-    awaitingPrice: number;
     brands: number;
     lastImportedAt: string | null;
-    /** Imported previously but absent from the latest feed, so no longer scanned. */
+    /** On sale at none of them: out of stock everywhere, or gone from the feeds. Not checked. */
     delisted: number;
   };
   competitors: { total: number; enabled: number; withLogo: number };
-  /** Priced coverage per site, which is the only level at which it means anything. */
-  fasciaCoverage: { code: string; name: string; priced: number; missing: number }[];
-  matching: { confirmed: number; pending: number; rejected: number; productsMatched: number };
+  /** How many products each site has a price for. The sites sell different ranges. */
+  fasciaCoverage: { code: string; name: string; priced: number }[];
+  /** Products on sale that have been found at a competitor who is switched on. */
+  matching: { productsMatched: number };
   observations: { total: number; lastObservedAt: string | null };
   runs: { total: number; lastRunAt: string | null; lastRunStatus: string | null };
   schema: { migrations: string[]; appliedAt: string | null };
@@ -125,14 +125,12 @@ adminRouter.get('/status', async (_req, res, next) => {
       query<{
         products: number;
         delisted: number;
-        with_price: number;
         brands: number;
         last_imported_at: string | null;
       }>(
         `SELECT count(*) FILTER (WHERE delisted_at IS NULL)::int    AS products,
                 count(*) FILTER (WHERE delisted_at IS NOT NULL)::int AS delisted,
-                (SELECT count(DISTINCT product_id)::int FROM fascia_prices) AS with_price,
-                count(DISTINCT lower(brand))::int                  AS brands,
+                count(DISTINCT lower(brand)) FILTER (WHERE delisted_at IS NULL)::int AS brands,
                 max(updated_at)::text                              AS last_imported_at
          FROM products`,
       ),
@@ -142,13 +140,12 @@ adminRouter.get('/status', async (_req, res, next) => {
                 count(logo_data)::int                              AS with_logo
          FROM competitors`,
       ),
-      query<{ confirmed: number; pending: number; rejected: number; products_matched: number }>(
-        `SELECT count(*) FILTER (WHERE status = 'confirmed')::int  AS confirmed,
-                count(*) FILTER (WHERE status = 'pending')::int    AS pending,
-                count(*) FILTER (WHERE status = 'rejected')::int   AS rejected,
-                count(DISTINCT product_id) FILTER (WHERE status = 'confirmed')::int
-                                                                   AS products_matched
-         FROM product_matches`,
+      query<{ products_matched: number }>(
+        `SELECT count(DISTINCT m.product_id)::int AS products_matched
+         FROM product_matches m
+         JOIN competitors c ON c.id = m.competitor_id AND c.enabled
+         JOIN products p ON p.id = m.product_id AND p.delisted_at IS NULL
+         WHERE m.status = 'confirmed' AND m.flagged_at IS NULL`,
       ),
       query<{ total: number; last_observed_at: string | null }>(
         `SELECT count(*)::int AS total, max(observed_at)::text AS last_observed_at
@@ -164,11 +161,8 @@ adminRouter.get('/status', async (_req, res, next) => {
       query<{ filename: string; applied_at: string }>(
         'SELECT filename, applied_at::text FROM schema_migrations ORDER BY filename',
       ),
-      query<{ code: string; name: string; priced: number; missing: number }>(
-        `SELECT f.code, f.name,
-                count(fp.id)::int AS priced,
-                ((SELECT count(*) FROM products WHERE delisted_at IS NULL) - count(fp.id))::int
-                  AS missing
+      query<{ code: string; name: string; priced: number }>(
+        `SELECT f.code, f.name, count(fp.id)::int AS priced
          FROM fascias f
          LEFT JOIN fascia_prices fp ON fp.fascia_id = f.id
          WHERE f.enabled
@@ -185,20 +179,13 @@ adminRouter.get('/status', async (_req, res, next) => {
     const status: SystemStatus = {
       catalogue: {
         products: c.products,
-        withPrice: c.with_price,
-        awaitingPrice: c.products - c.with_price,
         brands: c.brands,
         lastImportedAt: c.last_imported_at,
         delisted: c.delisted,
       },
       competitors: { total: comp.total, enabled: comp.enabled, withLogo: comp.with_logo },
       fasciaCoverage: coverage.rows,
-      matching: {
-        confirmed: m.confirmed,
-        pending: m.pending,
-        rejected: m.rejected,
-        productsMatched: m.products_matched,
-      },
+      matching: { productsMatched: m.products_matched },
       observations: { total: o.total, lastObservedAt: o.last_observed_at },
       runs: { total: r.total, lastRunAt: r.last_run_at, lastRunStatus: r.last_run_status },
       schema: {

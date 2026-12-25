@@ -1,8 +1,8 @@
 # Competitor Price Monitor — project brief
 
 **For:** Director of Ecommerce and anyone reviewing this work
-**Last updated:** November 2026
-**Status:** Built and working. Limited by data, not by software — see *Where it stands today*.
+**Last updated:** 25 December 2026
+**Status:** Built and working on three competitors. A first full check on the live system is still to be done — see *Where it stands today*.
 
 ---
 
@@ -29,12 +29,14 @@ what changed.
 
 ## What it does
 
-Each night, with nobody present, it:
+It is built to do this each night, with nobody present:
 
-1. Collects our current product list and prices
-2. Finds the same products on competitors' websites
-3. Records what each competitor is charging
-4. Compares, and reports where we sit
+1. Collect our current product list and prices
+2. Find the same products on competitors' websites
+3. Record what each competitor is charging
+4. Compare, and report where we sit
+
+Anybody can also ask it about one product, or give it a list, at any time.
 
 The output is a set of screens anyone can read: where we stand overall, what
 moved overnight, and where we are being undercut.
@@ -57,19 +59,19 @@ overnight — nobody uploads anything.
 
 **2. It finds the same product on competitors' sites.**
 Every retailer publishes a list of its pages for Google to read. The app reads
-those lists — the sanctioned route — rather than hammering their search. It then
-opens the likely candidates and scores them.
+those lists — the sanctioned route — and then each product page on them, once,
+slowly. From then on, finding one of our products there is a look-up.
 
-**3. It only accepts a confident match.**
-A barcode match is treated as certain. A name-only guess never is. Anything in
-between goes to a review queue for a person to approve or reject. Nothing is
-compared until somebody or something is confident it is the same product.
+**3. It only accepts an exact match.**
+The same barcode, or the same manufacturer's reference on a page that names the
+brand. A similar name never counts, however close. If the app shows a price, it
+is for exactly the same product, and nobody has to approve anything.
 
 **4. It checks the match is still right, every single time.**
 Web addresses get reused. A retailer can redirect an old link to a replacement
 model, or recycle it for next season's version. So every night the app re-checks
 that the barcode on the page still matches ours. If it doesn't, **no price is
-recorded** and the match is flagged for review. Without this the app would keep
+recorded** and the app looks for the right page again. Without this it would keep
 reporting a confident, wrong price indefinitely — which is far worse than
 reporting nothing.
 
@@ -79,11 +81,15 @@ are kept too, so we can tell "they cut their price" from "we raised ours" —
 the same gap, opposite responses.
 
 **6. It reports.**
-- **Price comparison** — every product, our price against each competitor's,
-  colour-coded: green where we're cheaper, red where they are.
+- **All products** — every product, our price against each competitor's,
+  colour-coded: green where we're cheaper, red where they are, with sale prices,
+  stock and delivery times beside them. It downloads as an Excel file.
 - **What moved** — everything that changed overnight, theirs and ours.
 - **Market position** — the strategic view: where we sit by brand, by category,
   by competitor, and whether that's drifting.
+
+It states the facts and stops there. It does not recommend what to do about a
+price, and it never changes one.
 
 ---
 
@@ -108,22 +114,22 @@ by writing a small configuration file — **never by changing code**.
 
 **This is the honest part, and it matters.**
 
-The software is complete and tested. Every feature described above works.
+The software is complete and tested. It reads **three competitors: Beaverbrooks,
+Ernest Jones and Fraser Hart**. All three were checked against their live
+websites in November 2026, and again in December.
 
-**But it currently monitors one competitor.** Ten more are configured and
-switched off, because their settings were written without internet access and
-have never been checked against a live website. They are informed guesses, not
-verified configurations.
+**What has not been done yet is one complete check on the live system.** On a
+test copy with the same limits as the live one it should take four to five
+hours the first time, and much less after that. Until it has been run, the
+figures cover only the products somebody has looked up.
 
-That means every figure the app produces today is measured against a single
-comparator. The tool is some way ahead of its data.
+Two things follow from the hosting. The app is on a free plan, which goes to
+sleep when nobody is using it, so the nightly run is not switched on. A plan
+that stays awake costs from about $7 a month; that is a decision for after the
+first full check has worked.
 
-**The fix is not more software.** It is a verification pass — a built-in
-one-button check that visits each competitor and reports whether we can read
-their prices — run from the live system. It takes about half a minute per
-competitor. Until that happens, the numbers are directional rather than
-authoritative, and the app says so on screen rather than letting anyone quote
-them unqualified.
+Eight more competitors are set up and switched off. They will be considered once
+the three have been proven.
 
 ---
 
@@ -133,12 +139,12 @@ them unqualified.
 | --- | --- |
 | **263 of 266** | Barcodes destroyed by Excel in the first feed we received — now preserved by collecting it automatically |
 | **37–122 working days** | Effort to check our range against all competitors by hand, once |
-| **~3 hours** | Machine time for the same job, overnight, unattended |
-| **0 hours** | Person-time per night, once running |
-| **11** | Competitors configured (1 verified and live, 10 awaiting verification) |
-| **280** | Automated tests, all passing — the app checks its own behaviour on every change |
-| **20** | Database upgrades applied safely, with no data loss |
-| **~19,000** | Lines of code, written and reviewed between August and October 2026 |
+| **4–5 hours** | Machine time for a first complete check of three competitors, unattended, as measured on a test copy. Later ones are much shorter |
+| **0 hours** | Person-time per night, once it is running nightly |
+| **3** | Competitors watched, of 11 set up |
+| **Over 500** | Automated tests, all passing — the app checks its own behaviour on every change |
+| **31** | Database upgrades, applied by the app itself when it starts |
+| **~26,000** | Lines of code, written between August and December 2026 |
 | **10** | Screens, including a built-in user guide written for non-technical staff |
 
 ---
@@ -182,11 +188,11 @@ companies' websites:
 
 ## What's needed next
 
-Three things, in order, and **none of them are software**:
+Three things, in order:
 
-1. **Run the verification check** on all eleven competitors, from the live
-   system. This is the single highest-value action available and unlocks
-   everything else.
+1. **Complete one full check on the live system**, and decide on hosting that
+   stays awake so it can then run every night. This is the single highest-value
+   action available.
 2. **Confirm which brands are price-controlled.** Where RRP is enforced,
    everyone shows the same price by definition — those products will cluster as
    "level" for reasons unconnected to our pricing decisions, and should be read

@@ -33,7 +33,7 @@ const MORE_ITEMS: NavItem[] = [
   { to: '/report', label: 'What moved', icon: '📈' },
   { to: '/position', label: 'Market position', icon: '🎯' },
   { to: '/alerts', label: 'Alerts', icon: '🔔' },
-  { to: '/runs', label: 'Scrape runs', icon: '🔄' },
+  { to: '/runs', label: 'Check history', icon: '🔄' },
   { to: '/import', label: 'Import feed', icon: '📥' },
   { to: '/guide', label: 'User guide', icon: '📖' },
 ];
@@ -44,11 +44,14 @@ const PAGE_META: Record<string, { eyebrow: string; title: string }> = {
   '/report': { eyebrow: 'More', title: 'What moved' },
   '/position': { eyebrow: 'More', title: 'Market position' },
   '/alerts': { eyebrow: 'More', title: 'Alerts' },
-  '/runs': { eyebrow: 'More', title: 'Scrape runs' },
+  '/runs': { eyebrow: 'More', title: 'Check history' },
   '/import': { eyebrow: 'More', title: 'Import product feed' },
   '/admin': { eyebrow: 'Settings', title: 'Admin' },
   '/guide': { eyebrow: 'Help', title: 'User guide' },
 };
+
+/** At this width the menu is a bar along the top, and "More" opens over the page (styles.css). */
+const MENU_ON_TOP = '(max-width: 960px)';
 
 function NavItemLink({ item, badge }: { item: NavItem; badge?: number }) {
   return (
@@ -136,13 +139,18 @@ export function App() {
           </div>
         </div>
 
-        <nav style={{ marginTop: 'var(--sp-4)' }}>
+        <nav className="sidebar__main">
           {NAV_ITEMS.map((item) => (
             <NavItemLink key={item.to} item={item} />
           ))}
         </nav>
 
-        <details className="sidebar__more" open={MORE_ITEMS.some((item) => item.to === location.pathname)}>
+        {/* A new one for each page, so that opening a page from it closes it again. */}
+        <details
+          key={location.pathname}
+          className="sidebar__more"
+          open={!window.matchMedia(MENU_ON_TOP).matches && MORE_ITEMS.some((item) => item.to === location.pathname)}
+        >
           <summary className="sidebar__section">More</summary>
           <nav>
             {MORE_ITEMS.map((item) => (

@@ -13,10 +13,14 @@ import { ERROR_KIND_COPY } from '../errorKinds';
 import { AddTestProductCard } from '../components/AddTestProduct';
 import { parseSkuList } from '../skuList';
 
+/** What a line of a check comes to. "Not tried": no page of theirs to try, or they were refusing us. */
+const ITEM_STATUS: Record<string, string> = { ok: 'Worked', skipped: 'Not tried', error: 'Went wrong' };
+const RUN_STATUS: Record<string, string> = { completed: 'Finished', running: 'Running', failed: 'Failed' };
+
 const MODE_COPY: Record<string, string> = {
-  prices: 'Scrape prices for confirmed matches only',
-  discover: 'Search for candidate matches for unmatched products',
-  both: 'Look for new candidates, then scrape prices for confirmed matches',
+  prices: 'Reads the price again on every page already found to be one of our products',
+  discover: 'Looks for our products at each competitor, without reading prices again',
+  both: 'Looks for our products at each competitor and reads their prices',
 };
 
 export function RunsPage() {
@@ -71,7 +75,7 @@ export function RunsPage() {
       setActiveRunId(response.activeRunId);
       setError(null);
     } catch (err) {
-      setError(err instanceof ApiError ? err.message : 'Failed to load runs');
+      setError(err instanceof ApiError ? err.message : 'Try reloading the page.');
     } finally {
       setLoading(false);
     }
@@ -101,7 +105,7 @@ export function RunsPage() {
    * survives — which is why this needs no dire warning.
    */
   const remove = async (run: ScrapeRun) => {
-    if (!window.confirm(`Delete run #${run.id}? Recorded prices are kept.`)) return;
+    if (!window.confirm(`Delete check #${run.id}? The prices it recorded are kept.`)) return;
     setDeletingId(run.id);
     try {
       const result = await api.deleteRun(run.id);
@@ -109,27 +113,27 @@ export function RunsPage() {
       await load();
       toast(
         result.observationsKept > 0
-          ? `Run #${run.id} deleted; ${result.observationsKept} price observation(s) kept.`
-          : `Run #${run.id} deleted.`,
+          ? `Check #${run.id} deleted. The prices it recorded are kept (${result.observationsKept.toLocaleString('en-GB')}).`
+          : `Check #${run.id} deleted.`,
         'ok',
       );
     } catch (err) {
-      toast(err instanceof ApiError ? err.message : 'Could not delete that run', 'error');
+      toast(err instanceof ApiError ? err.message : 'Could not delete that check', 'error');
     } finally {
       setDeletingId(null);
     }
   };
 
   const clearFinished = async () => {
-    if (!window.confirm('Delete every run that has finished? Recorded prices are kept.')) return;
+    if (!window.confirm('Delete every check that has finished? The prices they recorded are kept.')) return;
     setClearing(true);
     try {
       const result = await api.deleteFinishedRuns();
       setSelectedRun(null);
       await load();
-      toast(`Deleted ${result.deleted} run(s).`, 'ok');
+      toast(`Deleted ${result.deleted} check${result.deleted === 1 ? '' : 's'}.`, 'ok');
     } catch (err) {
-      toast(err instanceof ApiError ? err.message : 'Could not clear runs', 'error');
+      toast(err instanceof ApiError ? err.message : 'Could not delete them', 'error');
     } finally {
       setClearing(false);
     }
@@ -168,7 +172,7 @@ export function RunsPage() {
       if (unresolved && unresolved.length > 0) setUnresolvedSkus(unresolved);
       void load();
     } catch (err) {
-      toast(err instanceof ApiError ? err.message : 'Could not start the run', 'error');
+      toast(err instanceof ApiError ? err.message : 'Could not start the check', 'error');
     }
   };
 
@@ -176,33 +180,31 @@ export function RunsPage() {
     try {
       setSelectedRun(await api.run(id));
     } catch (err) {
-      toast(err instanceof ApiError ? err.message : 'Could not load that run', 'error');
+      toast(err instanceof ApiError ? err.message : 'Could not load that check', 'error');
     }
   };
 
   return (
     <div className="page">
       <p className="page__intro">
-        Check products against competitors on demand: one product by its SKU, barcode or
-        manufacturer reference, or a whole list uploaded as a file. The nightly job (Admin) does the
-        same for everything in the latest feeds without anyone pressing a button. Every target produces a row, so a
-        competitor changing their layout shows up as a scrape error rather than a silently wrong price.
+        What every check did, product by product, including what went wrong. A check can also be started here with more
+        settings than on <strong>Check prices</strong>, which is the page for everyday use.
       </p>
 
-      {error && <Alert tone="danger" title="Could not load runs">{error}</Alert>}
+      {error && <Alert tone="danger" title="Could not load the checks">{error}</Alert>}
 
       <AddTestProductCard onAdded={load} />
 
-      <Card title="Run now" subtitle={MODE_COPY[mode]}>
+      <Card title="Start a check" subtitle={MODE_COPY[mode]}>
         <div className="filter-bar">
           <div className="field">
             <label className="label" htmlFor="mode">
-              Mode
+              What to do
             </label>
             <select id="mode" className="select" value={mode} onChange={(event) => setMode(event.target.value)}>
-              <option value="both">Prices + discovery</option>
-              <option value="prices">Prices only</option>
-              <option value="discover">Discovery only</option>
+              <option value="both">Find products and read prices</option>
+              <option value="prices">Read prices only</option>
+              <option value="discover">Find products only</option>
             </select>
           </div>
           <div className="field">
@@ -215,7 +217,7 @@ export function RunsPage() {
               value={competitorId}
               onChange={(event) => setCompetitorId(event.target.value)}
             >
-              <option value="">All enabled</option>
+              <option value="">All switched on</option>
               {competitors
                 .filter((competitor) => competitor.enabled)
                 .map((competitor) => (
@@ -227,12 +229,12 @@ export function RunsPage() {
           </div>
           <div className="field">
             <label className="label" htmlFor="sku">
-              Single product (SKU, barcode or ref)
+              One product (SKU, barcode or reference)
             </label>
             <input
               id="sku"
               className="input"
-              placeholder="Whole catalogue"
+              placeholder="Every product"
               value={sku}
               onChange={(event) => {
                 setSku(event.target.value);
@@ -246,7 +248,7 @@ export function RunsPage() {
           </div>
           <div className="field">
             <label className="label" htmlFor="product-url">
-              …or its page URL on our site
+              …or its address on our site
             </label>
             <input
               id="product-url"
@@ -293,14 +295,14 @@ export function RunsPage() {
           </div>
           {scoped && (
             <div className="field">
-              <span className="label">Sitemaps</span>
+              <span className="label">Their page lists</span>
               <label className="row small" style={{ gap: 8, cursor: 'pointer', marginTop: 8 }}>
                 <input
                   type="checkbox"
                   checked={forceHarvest}
                   onChange={(event) => setForceHarvest(event.target.checked)}
                 />
-                Re-harvest first
+                Read again first
               </label>
             </div>
           )}
@@ -327,43 +329,28 @@ export function RunsPage() {
           >
             {activeRunId !== null ? (
               <>
-                <span className="spinner" /> Run #{activeRunId} in progress
+                <span className="spinner" /> Check #{activeRunId} is running
               </>
             ) : (
-              'Start run'
+              'Start check'
             )}
           </button>
         </div>
 
         <p className="small muted" style={{ marginTop: 'var(--sp-4)' }}>
-          Requests are rate-limited per domain with randomised delays, and robots.txt is checked before
-          every fetch. Keep the product limit low for the first runs against a new competitor.
-        </p>
-        <p className="small muted" style={{ marginTop: 'var(--sp-2)' }}>
-          Put a <strong>SKU</strong> in — or paste the product's own page URL if that's easier to
-          hand — to test one product you know a competitor stocks. Upload a <strong>list of SKUs</strong>{' '}
-          (one per line, or comma/tab separated — a plain text or CSV export works) to check a
-          specific batch instead, without waiting on the whole catalogue. Any of the three looks at
-          its product(s) whether or not they already have candidates, so you can re-check the same
-          ones as often as you like. A pasted URL and an uploaded list are both matched against the
-          last imported feed, so they only work for products already in our catalogue — nothing is
-          scraped from our own site. Only enabled competitors are scanned, so enable the ones you are
-          testing against first.
+          Fill in one of the three boxes to check only those products, or leave them empty to work through everything we
+          sell, up to the product limit. The products have to be in the app already, from a feed or added above, and only
+          competitors switched on in Admin are checked.
         </p>
         <p className="small muted" style={{ marginBottom: 0 }}>
-          A scoped run (one product, one URL, or an uploaded list) searches each competitor's{' '}
-          <em>already-cached</em> URLs rather than re-harvesting their sitemap, which is what keeps
-          it quick — some competitors publish tens of thousands of URLs, and walking the whole tree
-          just to check a handful of SKUs can take minutes. Tick <strong>Re-harvest first</strong>{' '}
-          only if a competitor's listing might be too new to be cached yet; otherwise the existing
-          cache is normally enough.
+          Each competitor's list of product pages is read again once a week. For something they have added since, tick{' '}
+          <strong>Read again first</strong>, which appears once a box is filled in. It can add several minutes.
         </p>
       </Card>
 
       {unresolvedSkus && unresolvedSkus.length > 0 && (
-        <Alert tone="warn" title={`${unresolvedSkus.length} uploaded value(s) weren't found`}>
-          The run started for everything that matched. These didn't match any product we hold by SKU,
-          barcode or manufacturer reference — check for typos, or import the feed if they're new:{' '}
+        <Alert tone="warn" title={`${unresolvedSkus.length} of the uploaded values weren't found`}>
+          The check started for the rest. These aren't the SKU, barcode or reference of any product in the app:{' '}
           <span className="mono">
             {unresolvedSkus.slice(0, 15).join(', ')}
             {unresolvedSkus.length > 15 ? `, and ${unresolvedSkus.length - 15} more` : ''}
@@ -372,7 +359,7 @@ export function RunsPage() {
       )}
 
       <Card
-        title="Recent runs"
+        title="Recent checks"
         actions={
           runs.some((run) => run.status !== 'running') ? (
             <button
@@ -381,7 +368,7 @@ export function RunsPage() {
               onClick={() => void clearFinished()}
               disabled={clearing}
             >
-              {clearing ? 'Clearing…' : 'Clear finished runs'}
+              {clearing ? 'Clearing…' : 'Clear finished checks'}
             </button>
           ) : undefined
         }
@@ -390,18 +377,18 @@ export function RunsPage() {
         {loading ? (
           <TableSkeleton columns={6} />
         ) : runs.length === 0 ? (
-          <EmptyState mark="↻" title="No runs yet" body="Trigger your first run above." />
+          <EmptyState mark="↻" title="No checks yet" />
         ) : (
           <div className="table-wrap">
             <table className="table">
               <thead>
                 <tr>
-                  <th>Run</th>
+                  <th>Check</th>
                   <th>Status</th>
                   <th>Competitor</th>
-                  <th className="num">OK</th>
-                  <th className="num">Errors</th>
-                  <th className="num">Skipped</th>
+                  <th className="num">{ITEM_STATUS.ok}</th>
+                  <th className="num">{ITEM_STATUS.error}</th>
+                  <th className="num">{ITEM_STATUS.skipped}</th>
                   <th className="num">Started</th>
                   <th />
                 </tr>
@@ -417,25 +404,25 @@ export function RunsPage() {
                         }`}
                       >
                         {run.status === 'running' && <span className="badge__dot" />}
-                        {run.status}
+                        {RUN_STATUS[run.status] ?? run.status}
                       </span>
                     </td>
                     <td className="small muted">
-                      {run.competitor_name ?? 'All enabled'}
+                      {run.competitor_name ?? 'All switched on'}
                       {run.product_sku && (
                         <div className="cell-secondary xs">
                           1 product · <span className="mono">{run.product_sku}</span>
                         </div>
                       )}
                       {run.product_count != null && (
-                        <div className="cell-secondary xs">{run.product_count} products · uploaded list</div>
+                        <div className="cell-secondary xs">List of {run.product_count.toLocaleString('en-GB')}</div>
                       )}
                     </td>
-                    <td className="num">{run.ok_count}</td>
+                    <td className="num">{run.ok_count.toLocaleString('en-GB')}</td>
                     <td className="num" style={{ color: run.error_count > 0 ? 'var(--pos-higher-fg)' : undefined }}>
-                      {run.error_count}
+                      {run.error_count.toLocaleString('en-GB')}
                     </td>
-                    <td className="num muted">{run.skipped_count}</td>
+                    <td className="num muted">{run.skipped_count.toLocaleString('en-GB')}</td>
                     <td className="num xs muted nowrap">{relativeTime(run.started_at)}</td>
                     <td className="num">
                       {run.status !== 'running' && (
@@ -463,8 +450,8 @@ export function RunsPage() {
 
       {selectedRun && (
         <Card
-          title={`Run #${selectedRun.run.id} detail`}
-          subtitle={`Started ${formatDateTime(selectedRun.run.started_at)} · errors listed first`}
+          title={`Check #${selectedRun.run.id}, product by product`}
+          subtitle={`Started ${formatDateTime(selectedRun.run.started_at)}. What went wrong is listed first`}
           actions={
             <button type="button" className="btn btn--sm btn--ghost" onClick={() => setSelectedRun(null)}>
               Close
@@ -474,13 +461,13 @@ export function RunsPage() {
         >
           {selectedRun.run.error && (
             <div style={{ padding: 'var(--sp-4) var(--sp-6) 0' }}>
-              <Alert tone="danger" title="Run failed">
+              <Alert tone="danger" title="The check failed">
                 {selectedRun.run.error}
               </Alert>
             </div>
           )}
           {selectedRun.items.length === 0 ? (
-            <EmptyState title="No items recorded" body="This run had nothing to do." />
+            <EmptyState title="Nothing recorded" body="This check had nothing to do." />
           ) : (
             <div className="table-wrap">
               <table className="table">
@@ -511,7 +498,7 @@ export function RunsPage() {
                         >
                           {item.status === 'error' && item.error_kind
                             ? (ERROR_KIND_COPY[item.error_kind] ?? item.error_kind)
-                            : item.status}
+                            : (ITEM_STATUS[item.status] ?? item.status)}
                         </span>
                       </td>
                       <td className="xs muted" style={{ maxWidth: 420 }}>

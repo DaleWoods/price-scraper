@@ -27,6 +27,18 @@ export interface Product {
    */
   our_was_price?: number | null;
   our_on_sale?: boolean | null;
+  /**
+   * Our stock at that site: true with a live price; false when the feed says
+   * it is out of stock (its price is then in `our_out_of_stock_price`, shown
+   * but not compared); null when that site's feed gives no price at all.
+   */
+  our_in_stock?: boolean | null;
+  our_out_of_stock_price?: number | null;
+  /** How soon it arrives, as our own product page states it, and that in days. */
+  our_lead_text?: string | null;
+  our_lead_days?: number | null;
+  /** 'feed', or 'manual' for one typed in or looked up that no feed has mentioned. */
+  source?: 'feed' | 'manual';
   currency: string;
   category: string | null;
   our_product_url: string | null;
@@ -202,42 +214,71 @@ export interface RowCompetitorPrice {
   wasPrice: number | null;
   /** True when they are presenting this as a reduction. */
   promo: boolean;
+  /** Null: their page did not say. */
   inStock: boolean | null;
+  /** How soon it arrives, as their page states it, and that in days. */
+  leadText: string | null;
+  leadDays: number | null;
   position: PricePosition | null;
   /** Whether this particular comparison is like for like. */
   basis: ComparisonBasis;
   deltaAbs: number | null;
   deltaPct: number | null;
   observedAt: string;
+  /** The page the price was read from. */
+  sourceUrl: string | null;
 }
+
+/**
+ * Where one product stands, as one of nine facts. Every product is exactly
+ * one of them, so the counts of each always add up to the whole.
+ */
+export type Standing =
+  /** The cheapest competitor with it in stock charges less than us, the same, or more. */
+  | 'higher'
+  | 'equal'
+  | 'lower'
+  /** Every competitor whose price we have is out of stock. */
+  | 'unavailable'
+  /** A competitor lists it, but its page has not given a price we could read. */
+  | 'listed'
+  /** Our own site is out of stock, so there is no live price of ours to compare. */
+  | 'ours_out_of_stock'
+  /** Our feed gives no price for it at this site. */
+  | 'no_price'
+  /** Looked for at every competitor; none sells it. */
+  | 'not_sold'
+  /** Not looked for at every competitor yet. */
+  | 'not_checked';
 
 export interface ComparisonRow {
   product: Product;
+  standing: Standing;
+  /** The cheapest competitor that has it in stock. */
   bestCompetitorPrice: number | null;
   bestCompetitorId: number | null;
   bestCompetitorName: string | null;
-  /** Our position relative to the cheapest competitor. Null if either price is missing. */
-  position: PricePosition | null;
+  /** When that price was read. */
+  observedAt: string | null;
+  /** Our live price minus theirs, and that as a share of ours. Null unless both can be bought today. */
   deltaAbs: number | null;
   deltaPct: number | null;
-  observedAt: string | null;
-  /** True when we hold no price of our own yet, so no comparison is possible. */
-  ourPriceMissing: boolean;
   /**
    * Every competitor holding a price for this product, not only the cheapest.
-   * The fields above answer "are we being beaten"; this answers "by whom, and
-   * where does everyone else sit".
+   * The fields above answer "is anybody cheaper"; this answers "who, and where
+   * does everyone else sit".
    */
   competitors: RowCompetitorPrice[];
-  matchStatus: {
-    confirmed: number;
-    pending: number;
-  };
+  /** Competitors that list it but whose page has not given a price, and that page. */
+  listedNoPrice: { competitorId: number; url: string }[];
+  /** Competitors whose last check of it failed, and what went wrong. */
+  couldNotCheck: { competitorId: number; reason: string | null }[];
   /**
-   * Where this product stands: priced by at least one competitor; looked for
-   * everywhere and sold by none; or not looked for yet.
+   * Competitors it has been properly looked for at. One of these with neither
+   * a price nor a listing does not sell it; one that is missing from here has
+   * simply not been checked yet.
    */
-  compareStatus: 'priced' | 'not_sold' | 'not_checked';
+  lookedFor: number[];
 }
 
 export interface ScrapeRun {

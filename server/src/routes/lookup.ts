@@ -3,6 +3,7 @@ import multer from 'multer';
 import { getLookup, LookupError, recentLookups, startLookup } from '../services/lookup.js';
 import { getBatch, recentBatches, startBatch } from '../services/lookupBatch.js';
 import { valuesFromFile } from '../services/listFile.js';
+import { linesFromLookups, sendPriceReport } from '../services/priceReport.js';
 
 export const lookupRouter: Router = Router();
 
@@ -74,6 +75,27 @@ lookupRouter.get('/batch/:id', async (req, res, next) => {
       return;
     }
     res.json(batch);
+  } catch (err) {
+    next(err);
+  }
+});
+
+/** A checked list as an Excel file, in the same layout as All products. */
+lookupRouter.get('/batch/:id/export.xlsx', async (req, res, next) => {
+  try {
+    const batch = await getBatch(Number(req.params.id));
+    if (!batch) {
+      res.status(404).json({ error: 'No such list.' });
+      return;
+    }
+    await sendPriceReport(res, {
+      lines: linesFromLookups(batch.products),
+      total: batch.products.length,
+      competitors: batch.products[0]?.competitors ?? [],
+      title: batch.fileName ?? 'List of products',
+      showing: ['Every product on the list that we sell'],
+      notFound: batch.unresolved,
+    });
   } catch (err) {
     next(err);
   }

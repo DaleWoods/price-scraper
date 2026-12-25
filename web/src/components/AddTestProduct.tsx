@@ -3,7 +3,7 @@ import { api, ApiError, type Fascia } from '../api';
 import { Alert, Card, useToast } from './ui';
 
 /**
- * Add one product by hand, then scan it.
+ * Add one product by hand, then check it.
  *
  * Products normally arrive in a Google feed, which is fine for the catalogue
  * but useless for testing: to prove the chain works you want a specific product
@@ -54,7 +54,7 @@ export function AddTestProductCard({ onAdded }: { onAdded: () => void | Promise<
 
       if (scanAfter) {
         const { run } = await api.startRun({ mode: 'both', productId: created.productId });
-        toast(`Run #${run.id} started for ${created.internalSku}.`, 'ok');
+        toast(`Check #${run.id} started for ${created.internalSku}.`, 'ok');
       }
 
       setForm((current) => ({
@@ -75,8 +75,8 @@ export function AddTestProductCard({ onAdded }: { onAdded: () => void | Promise<
 
   return (
     <Card
-      title="Add a test product"
-      subtitle="One product you already know a competitor lists — the quickest way to prove the chain works end to end"
+      title="Add a product by hand"
+      subtitle="For trying out something that is in none of our feeds"
     >
       <div className="filter-bar">
         <Field label="SKU" id="tp-sku" value={form.internalSku} onChange={set('internalSku')} placeholder="e.g. 37538618" />
@@ -93,14 +93,14 @@ export function AddTestProductCard({ onAdded }: { onAdded: () => void | Promise<
 
       <div className="filter-bar" style={{ marginTop: 'var(--sp-3)' }}>
         <Field
-          label="EAN / barcode"
+          label="Barcode"
           id="tp-ean"
           value={form.eanMpn}
           onChange={set('eanMpn')}
-          placeholder="Strongest match signal"
+          placeholder="e.g. 7612586304941"
         />
         <Field
-          label="Manufacturer ref"
+          label="Manufacturer's reference"
           id="tp-ref"
           value={form.referenceNumber}
           onChange={set('referenceNumber')}
@@ -146,20 +146,18 @@ export function AddTestProductCard({ onAdded }: { onAdded: () => void | Promise<
 
       <label className="row small" style={{ marginTop: 'var(--sp-4)', gap: 8, cursor: 'pointer' }}>
         <input type="checkbox" checked={scanAfter} onChange={(event) => setScanAfter(event.target.checked)} />
-        Scan it immediately against every enabled competitor
+        Check it straight away at every competitor that is switched on
       </label>
 
       <div style={{ marginTop: 'var(--sp-4)' }}>
-        <Alert tone="info" title="Give it a barcode if you can">
-          An EAN is the strongest signal we have — a competitor publishing the same barcode is
-          matched automatically and with certainty. Without one, matching falls back to brand, name
-          and specifications, which usually needs a human glance in Match review.
+        <Alert tone="info" title="It needs a barcode or the manufacturer's reference">
+          A competitor's page counts as the same product only if it has the same barcode, or the same manufacturer's
+          reference and the brand's name. With neither, nothing can be matched to it.
         </Alert>
       </div>
 
       <p className="small muted" style={{ marginTop: 'var(--sp-3)', marginBottom: 0 }}>
-        A product added here is kept when you next import a feed, even though the feed will not
-        mention it. Delete it from Price comparison when you are finished with it.
+        It stays until you delete it: open it on All products, and the button is at the bottom.
       </p>
     </Card>
   );

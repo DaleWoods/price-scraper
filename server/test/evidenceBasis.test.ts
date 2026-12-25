@@ -34,7 +34,7 @@ describe('evidence basis', { skip: !DATABASE_URL && 'DATABASE_URL not set' }, ()
     for (const slug of ['tst-ev-a', 'tst-ev-b']) {
       const { rows } = await query<{ id: number }>(
         `INSERT INTO competitors (slug, display_name, base_url, search_url_pattern, brands, enabled, config)
-         VALUES ($1, $1, 'https://x.test', 'https://x.test/s?q={query}', '{}', FALSE, '{}'::jsonb)
+         VALUES ($1, $1, 'https://x.test', 'https://x.test/s?q={query}', '{}', TRUE, '{}'::jsonb)
          RETURNING id`,
         [slug],
       );
@@ -160,7 +160,7 @@ describe('evidence basis', { skip: !DATABASE_URL && 'DATABASE_URL not set' }, ()
     it('finds a product whose cheaper competitor is out of stock', async () => {
       await product('1', 100, [{ price: 80, inStock: false }]);
 
-      const opportunities = await getStockOpportunities(fasciaId);
+      const { opportunities } = await getStockOpportunities(fasciaId);
       assert.equal(opportunities.length, 1);
       assert.equal(opportunities[0]!.theirPrice, 80);
       assert.equal(opportunities[0]!.gapAbs, 20);
@@ -168,14 +168,13 @@ describe('evidence basis', { skip: !DATABASE_URL && 'DATABASE_URL not set' }, ()
     });
 
     it('ignores it when someone buyable already beats us', async () => {
-      // The window is imaginary if a customer can still get it cheaper
-      // elsewhere — nothing has moved in our favour.
+      // It can still be bought cheaper elsewhere, so it does not belong here.
       await product('1', 100, [
         { price: 80, inStock: false, at: 0 },
         { price: 90, inStock: true, at: 1 },
       ]);
 
-      assert.equal((await getStockOpportunities(fasciaId)).length, 0);
+      assert.deepEqual(await getStockOpportunities(fasciaId), { total: 0, opportunities: [] });
     });
 
     it('still counts when the in-stock rival is dearer than us', async () => {
@@ -184,13 +183,13 @@ describe('evidence basis', { skip: !DATABASE_URL && 'DATABASE_URL not set' }, ()
         { price: 120, inStock: true, at: 1 },
       ]);
 
-      const opportunities = await getStockOpportunities(fasciaId);
+      const { opportunities } = await getStockOpportunities(fasciaId);
       assert.equal(opportunities.length, 1);
     });
 
     it('ignores an out-of-stock rival who is dearer anyway', async () => {
       await product('1', 100, [{ price: 130, inStock: false }]);
-      assert.equal((await getStockOpportunities(fasciaId)).length, 0);
+      assert.deepEqual(await getStockOpportunities(fasciaId), { total: 0, opportunities: [] });
     });
 
     it('reports the cheapest unavailable price when several are out of stock', async () => {
@@ -199,9 +198,19 @@ describe('evidence basis', { skip: !DATABASE_URL && 'DATABASE_URL not set' }, ()
         { price: 70, inStock: false, at: 1 },
       ]);
 
-      const opportunities = await getStockOpportunities(fasciaId);
+      const { opportunities } = await getStockOpportunities(fasciaId);
       assert.equal(opportunities.length, 1, 'one row per product, not one per rival');
       assert.equal(opportunities[0]!.theirPrice, 70);
+    });
+
+    it('lists the widest gaps first, and says how many there are altogether', async () => {
+      await product('1', 100, [{ price: 95, inStock: false }]);
+      await product('2', 1000, [{ price: 940, inStock: false }]);
+      await product('3', 100, [{ price: 60, inStock: false }]);
+
+      const { total, opportunities } = await getStockOpportunities(fasciaId, 2);
+      assert.equal(total, 3);
+      assert.deepEqual(opportunities.map((entry) => entry.gapPct), [40, 6]);
     });
   });
 });

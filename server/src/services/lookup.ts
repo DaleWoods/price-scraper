@@ -9,6 +9,8 @@ import {
 import { skusForReference } from '../ownSite/ownIndex.js';
 import { listCompetitors } from '../scraping/competitorRegistry.js';
 import { startRun } from '../scraping/runner.js';
+import type { Standing } from '../domain/types.js';
+import { FAILED_CHECK, priceDelta, standingOf } from './comparison.js';
 import { resolveProducts } from './productLookup.js';
 
 /**
@@ -131,6 +133,12 @@ export async function saveOwnProduct(own: OwnProduct, existingId: number | null)
 
 export type CompetitorStatus = 'found' | 'checking' | 'not_found' | 'blocked' | 'error' | 'not_checked';
 
+/**
+ * Where a product stands in one particular check: the same facts as All
+ * products, plus two that are about the check rather than the product.
+ */
+export type LookupStanding = Standing | 'checking' | 'could_not_check';
+
 export interface LookupCompetitor {
   slug: string;
   name: string;
@@ -158,6 +166,7 @@ export interface LookupResult {
     sku: string;
     name: string;
     brand: string;
+    category: string | null;
     mpn: string | null;
     gtin: string | null;
     url: string | null;
@@ -176,6 +185,56 @@ export interface LookupResult {
   running: boolean;
   checkedAt: string | null;
   competitors: LookupCompetitor[];
+  standing: LookupStanding;
+  /** The cheapest competitor that has it in stock, and our price minus theirs. */
+  cheapest: { slug: string; name: string; price: number; deltaAbs: number | null; deltaPct: number | null } | null;
+}
+
+/**
+ * Where a product stands, from what this check has found so far.
+ *
+ * Worked out here, once, so the single result, the list, its totals and its
+ * download cannot disagree with one another or with All products.
+ */
+export function standingOfLookup(
+  product: Pick<LookupResult['product'], 'price' | 'inStock'>,
+  competitors: LookupCompetitor[],
+): Pick<LookupResult, 'standing' | 'cheapest'> {
+  const found = competitors.filter((entry) => entry.status === 'found' && entry.price != null);
+  const best = found
+    .filter((entry) => entry.inStock !== false)
+    .reduce<LookupCompetitor | null>((least, entry) => (least == null || entry.price! < least.price! ? entry : least), null);
+  // Out of stock on our site: the price is still shown, but it is not one a
+  // customer can pay today, so it is not compared.
+  const ourPrice = product.inStock === false ? null : product.price;
+
+  const settled = standingOf({
+    ourPrice,
+    ourInStock: product.inStock,
+    cheapest: best?.price ?? null,
+    priced: found.length > 0,
+    listed: competitors.some((entry) => entry.status === 'error' && entry.url != null),
+    lookedForEverywhere: competitors.length > 0 && competitors.every((entry) => entry.status === 'not_found'),
+  });
+
+  // Somebody cheaper has been found: nothing still to come can change that.
+  // Anything else might, so it is not said until every competitor has answered.
+  const waiting = competitors.some((entry) => entry.status === 'checking');
+  const ours = settled === 'ours_out_of_stock' || settled === 'no_price';
+  const standing: LookupStanding =
+    waiting && settled !== 'higher' && !ours
+      ? 'checking'
+      : settled === 'not_checked' && competitors.some((entry) => entry.status === 'blocked' || entry.status === 'error')
+        ? 'could_not_check'
+        : settled;
+
+  const gap = best && ourPrice != null ? priceDelta(ourPrice, best.price!) : null;
+  return {
+    standing,
+    cheapest: best
+      ? { slug: best.slug, name: best.name, price: best.price!, deltaAbs: gap?.deltaAbs ?? null, deltaPct: gap?.deltaPct ?? null }
+      : null,
+  };
 }
 
 export async function getLookup(productId: number, runId?: number | null): Promise<LookupResult | null> {
@@ -222,6 +281,8 @@ export async function getLookups(productIds: number[], runId: number | null): Pr
     ean_mpn: string | null;
     our_product_url: string | null;
     image_url: string | null;
+    category: string | null;
+    looked_for: string[];
     site_name: string | null;
     price: string | null;
     regular_price: string | null;
@@ -289,30 +350,37 @@ export async function getLookups(productIds: number[], runId: number | null): Pr
             po.price, po.was_price, po.promo, po.in_stock, po.lead_text, po.lead_days,
             po.observed_at, po.source_url
      FROM product_matches m
-     LEFT JOIN LATERAL (
-       SELECT * FROM price_observations WHERE match_id = m.id ORDER BY observed_at DESC LIMIT 1
-     ) po ON TRUE
+     -- What they charge now, by the same definition every page uses. (It used
+     -- to be looked up by match, which no index serves: every product on a
+     -- list, every three seconds, read every price ever recorded.)
+     LEFT JOIN current_competitor_prices po ON po.product_id = m.product_id AND po.competitor_id = m.competitor_id
      WHERE m.product_id = ANY($1::bigint[]) AND m.status = 'confirmed' AND m.flagged_at IS NULL`,
     [productIds],
   );
   const key = (productId: number, competitorId: number) => `${productId}:${competitorId}`;
   const foundBy = new Map(found.map((row) => [key(Number(row.product_id), Number(row.competitor_id)), row]));
 
-  const { rows: items } = run
-    ? await query<{
-        product_id: number;
-        competitor_id: number;
-        status: string;
-        error_kind: string | null;
-        error: string | null;
-      }>(
-        `SELECT DISTINCT ON (product_id, competitor_id) product_id, competitor_id, status, error_kind, error
-         FROM scrape_run_items
-         WHERE run_id = $1 AND product_id = ANY($2::bigint[])
-         ORDER BY product_id, competitor_id, id DESC`,
-        [run.id, productIds],
-      )
-    : { rows: [] };
+  // While the check is running, what it has recorded so far. Once it is over,
+  // the newest answer there is, whichever check that came from: a list opened
+  // again next week should not still say a site didn't answer, when it has since.
+  const { rows: items } = await query<{
+    product_id: number;
+    competitor_id: number;
+    run_id: number;
+    failed: boolean;
+    error_kind: string | null;
+    created_at: string;
+  }>(
+    `SELECT p.id AS product_id, c.id AS competitor_id, i.run_id, ${FAILED_CHECK} IS TRUE AS failed, i.error_kind, i.created_at
+       FROM unnest($1::bigint[]) AS p(id)
+       JOIN competitors c ON c.enabled
+       JOIN LATERAL (
+         SELECT run_id, status, error_kind, created_at FROM scrape_run_items
+          WHERE product_id = p.id AND competitor_id = c.id AND ($2::bigint IS NULL OR run_id = $2)
+          ORDER BY created_at DESC, id DESC LIMIT 1
+       ) i ON TRUE`,
+    [productIds, running ? run!.id : null],
+  );
   const itemBy = new Map(items.map((row) => [key(Number(row.product_id), Number(row.competitor_id)), row]));
 
   const enabled = await listCompetitors(true);
@@ -363,45 +431,62 @@ export async function getLookups(productIds: number[], runId: number | null): Pr
         };
       }
 
+      // "Not sold here" only once it has been properly looked for: a check cut
+      // off by a restart, or by a site that stopped answering, has not
+      // established anything. This check's own failure is always said, though,
+      // even where an earlier one had looked and found nothing.
+      const lookedFor = product.looked_for.some((id) => Number(id) === Number(competitor.id));
       const item = itemBy.get(key(Number(product.id), Number(competitor.id)));
-      if (!item) return { ...base, status: run ? (running ? 'checking' : 'not_found') : 'not_checked' };
-      if (item.error_kind === 'blocked' || item.error_kind === 'robots_disallowed') {
-        return { ...base, status: 'blocked', note: 'This retailer turned the check away.' };
+      if (item?.failed && (!lookedFor || Number(item.run_id) === Number(run?.id))) {
+        if (item.error_kind === 'blocked' || item.error_kind === 'robots_disallowed') {
+          return { ...base, status: 'blocked', note: 'This retailer turned the check away.' };
+        }
+        if (!running) return { ...base, status: 'error', note: 'The check failed this time.' };
       }
-      if (item.status === 'error') {
-        return { ...base, status: running ? 'checking' : 'error', note: running ? null : 'The check failed this time.' };
-      }
-      return { ...base, status: running ? 'checking' : 'not_found' };
+      return { ...base, status: running ? 'checking' : lookedFor ? 'not_found' : 'not_checked' };
     });
+
+    // When any of this was last looked at, by this check or a later one.
+    const looked = [
+      run?.finished_at,
+      ...enabled.flatMap((competitor) => {
+        const pair = key(Number(product.id), Number(competitor.id));
+        return [itemBy.get(pair)?.created_at, foundBy.get(pair)?.observed_at];
+      }),
+    ].flatMap((at) => (at ? [new Date(at).getTime()] : []));
 
     // No price to compare, but the feed says why: out of stock on our site.
     const outOfStock = product.price == null && product.oos_known;
     const price =
       product.price != null ? Number(product.price) : product.oos_price != null ? Number(product.oos_price) : null;
     const regular = product.regular_price != null ? Number(product.regular_price) : null;
+    const inStock = outOfStock ? false : product.price != null ? (product.our_in_stock ?? true) : null;
     results.push({
       product: {
         id: Number(product.id),
         sku: product.internal_sku,
         name: product.product_name,
         brand: product.brand,
+        category: product.category,
         mpn: product.mpn ?? (product.ean_mpn && !/^[0-9]{12,14}$/.test(product.ean_mpn) ? product.ean_mpn : null),
         gtin: product.gtin,
         url: product.product_url ?? product.oos_url ?? product.our_product_url,
         imageUrl: product.image_url,
         siteName:
           product.site_name ?? product.oos_site ?? siteFromUrl(product.product_url ?? product.our_product_url),
-        inStock: outOfStock ? false : product.price != null ? (product.our_in_stock ?? true) : null,
-        leadText: product.our_lead_text,
-        leadDays: product.our_lead_days,
+        inStock,
+        // A delivery promise says nothing about something out of stock.
+        leadText: inStock === false ? null : product.our_lead_text,
+        leadDays: inStock === false ? null : product.our_lead_days,
         price,
         // A "was" price is only a sale when it is above today's price.
         wasPrice: regular != null && price != null && regular > price ? regular : null,
         onSale: product.on_sale === true || (regular != null && price != null && regular > price),
       },
       running,
-      checkedAt: run?.finished_at ?? run?.started_at ?? null,
+      checkedAt: looked.length > 0 ? new Date(Math.max(...looked)).toISOString() : null,
       competitors,
+      ...standingOfLookup({ price, inStock }, competitors),
     });
   }
   return results;

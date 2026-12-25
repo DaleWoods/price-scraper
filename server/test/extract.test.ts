@@ -306,6 +306,37 @@ describe('extractListing', () => {
       (err: unknown) => err instanceof ScrapeError && err.kind === 'implausible_price',
     );
   });
+
+  it('says which product it is when only the price is missing', () => {
+    const failure = (html: string): ScrapeError => {
+      try {
+        extractListing(competitor, page(html));
+      } catch (err) {
+        if (err instanceof ScrapeError) return err;
+      }
+      throw new Error('expected the page to fail');
+    };
+    const data = (offers: string) =>
+      `<h1>Tudor Black Bay 58</h1><script type="application/ld+json">{"@type":"Product","name":"Tudor Black Bay 58",` +
+      `"brand":{"name":"Tudor"},"gtin13":"7612586304941","mpn":"M79030N-0001"${offers}}</script>`;
+
+    // "Price on request" comes as no offer at all, or as an offer of nothing.
+    for (const [offers, kind] of [
+      ['', 'no_price_found'],
+      [',"offers":{"@type":"Offer","price":"0.00","priceCurrency":"GBP"}', 'implausible_price'],
+    ] as const) {
+      const err = failure(data(offers));
+      assert.equal(err.kind, kind);
+      assert.deepEqual(
+        [err.product?.gtin, err.product?.mpn, err.product?.brand, err.product?.title],
+        ['7612586304941', 'M79030N-0001', 'Tudor', 'Tudor Black Bay 58'],
+      );
+    }
+
+    // A category page or an article has a heading and no price as well. It
+    // names no product, and must not be taken for one.
+    assert.equal(failure('<h1>Tudor watches</h1><p>Our range.</p>').product, undefined);
+  });
 });
 
 describe('extractSearchResults', () => {

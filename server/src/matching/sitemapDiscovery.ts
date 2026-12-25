@@ -219,6 +219,7 @@ export async function refreshCompetitorUrls(
     return result;
   }
 
+  await query('UPDATE competitors SET pages_listed_at = now() WHERE id = $1', [competitor.id]);
   logger.info(
     'sitemap',
     `${competitor.slug}: cached ${result.urlsStored} URL(s) from ${result.sitemapsRead} sitemap(s)`,
@@ -226,11 +227,12 @@ export async function refreshCompetitorUrls(
   return result;
 }
 
-/** How many URLs we currently hold for a competitor. */
-export async function countCachedUrls(competitorId: number): Promise<number> {
-  const { rows } = await query<{ count: number }>(
-    'SELECT count(*)::int AS count FROM competitor_urls WHERE competitor_id = $1',
+/** How many days ago the list of their pages we hold was read, or null when none is held. */
+export async function pageListAge(competitorId: number): Promise<number | null> {
+  const { rows } = await query<{ days: number | null }>(
+    `SELECT extract(epoch FROM now() - pages_listed_at)::float8 / 86400 AS days FROM competitors
+      WHERE id = $1 AND EXISTS (SELECT 1 FROM competitor_urls WHERE competitor_id = $1)`,
     [competitorId],
   );
-  return rows[0]?.count ?? 0;
+  return rows[0]?.days ?? null;
 }

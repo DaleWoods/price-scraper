@@ -56,12 +56,7 @@ reportRouter.get('/', async (req, res, next) => {
   }
 });
 
-/**
- * Where we sit in the market, in aggregate.
- *
- * Separate from the movement report because it answers a different question:
- * not "what changed overnight" but "what is our position, and by what".
- */
+/** Our prices against competitors' across the whole range, added up. */
 reportRouter.get('/position', async (req, res, next) => {
   try {
     const fasciaId = await resolveFascia(req.query.fascia);
@@ -75,12 +70,7 @@ reportRouter.get('/position', async (req, res, next) => {
   }
 });
 
-/**
- * Live products nothing has compared yet.
- *
- * New lines are where pricing decisions get made, and they are precisely the
- * products a scan has never reached.
- */
+/** Products we price that no competitor does, and why. */
 reportRouter.get('/gaps', async (req, res, next) => {
   try {
     const fasciaId = await resolveFascia(req.query.fascia);
@@ -119,7 +109,7 @@ reportRouter.get('/evidence', async (req, res, next) => {
   }
 });
 
-/** Products where the only thing beating us cannot currently be bought. */
+/** Products a competitor is cheaper on, where every one that is cheaper is out of stock. */
 reportRouter.get('/stock-opportunities', async (req, res, next) => {
   try {
     const fasciaId = await resolveFascia(req.query.fascia);
@@ -127,7 +117,7 @@ reportRouter.get('/stock-opportunities', async (req, res, next) => {
       res.status(400).json({ error: 'No sites are configured.' });
       return;
     }
-    res.json({ opportunities: await getStockOpportunities(fasciaId) });
+    res.json(await getStockOpportunities(fasciaId));
   } catch (err) {
     next(err);
   }

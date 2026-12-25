@@ -2,18 +2,15 @@ import assert from 'node:assert/strict';
 import { after, before, beforeEach, describe, it } from 'node:test';
 
 /**
- * New lines that nothing has compared yet.
- *
- * The gap this closes: discovery works through the catalogue, so a product
- * added this morning sits behind everything added before it — and new lines
- * are exactly where pricing decisions get made. Until now the only way to
- * notice was to spot a blank row among thousands of filled ones.
+ * Products we price that no competitor does, and why there is no price: in the
+ * same words, and by the same rule, as All products.
  */
 const DATABASE_URL = process.env.DATABASE_URL;
 
 describe('coverage gaps', { skip: !DATABASE_URL && 'DATABASE_URL not set' }, () => {
   let getCoverageGaps: typeof import('../src/services/coverageGaps.ts').getCoverageGaps;
-  let newestUncoveredProductIds: typeof import('../src/services/coverageGaps.ts').newestUncoveredProductIds;
+  let getComparison: typeof import('../src/services/comparison.ts').getComparison;
+  let watched: number[] = [];
   let query: typeof import('../src/db/pool.ts').query;
   let closePool: typeof import('../src/db/pool.ts').closePool;
 
@@ -22,7 +19,7 @@ describe('coverage gaps', { skip: !DATABASE_URL && 'DATABASE_URL not set' }, () 
   const PREFIX = 'tst-gap-';
 
   before(async () => {
-    ({ getCoverageGaps, newestUncoveredProductIds } = await import('../src/services/coverageGaps.ts'));
+    ({ getCoverageGaps } = await import('../src/services/coverageGaps.ts'));
     ({ query, closePool } = await import('../src/db/pool.ts'));
     await cleanup();
 
@@ -33,10 +30,13 @@ describe('coverage gaps', { skip: !DATABASE_URL && 'DATABASE_URL not set' }, () 
 
     const { rows: competitor } = await query<{ id: number }>(
       `INSERT INTO competitors (slug, display_name, base_url, search_url_pattern, brands, enabled, config)
-       VALUES ('tst-gap-co', 'Gap Co', 'https://x.test', 'https://x.test/s?q={query}', '{}', FALSE, '{}'::jsonb)
+       VALUES ('tst-gap-co', 'Gap Co', 'https://x.test', 'https://x.test/s?q={query}', '{}', TRUE, '{}'::jsonb)
        RETURNING id`,
     );
     competitorId = competitor[0]!.id;
+    const comparison = await import('../src/services/comparison.ts');
+    getComparison = comparison.getComparison;
+    watched = (await comparison.watchedCompetitors()).map((entry) => entry.id);
   });
 
   async function cleanup(): Promise<void> {
@@ -71,14 +71,15 @@ describe('coverage gaps', { skip: !DATABASE_URL && 'DATABASE_URL not set' }, () 
       ageDays?: number;
       priced?: boolean;
       observed?: boolean;
-      match?: 'confirmed' | 'pending';
+      match?: 'confirmed';
+      lookedFor?: number[];
     } = {},
   ): Promise<number> {
     const { rows } = await query<{ id: number }>(
-      `INSERT INTO products (internal_sku, brand, product_name, category, source, created_at)
-       VALUES ($1, 'Alpha', $1, 'Watches', 'manual', now() - ($2 * interval '1 day'))
+      `INSERT INTO products (internal_sku, brand, product_name, category, source, created_at, looked_for)
+       VALUES ($1, 'Alpha', $1, 'Watches', 'manual', now() - ($2 * interval '1 day'), $3)
        RETURNING id`,
-      [`${PREFIX}${sku}`, options.ageDays ?? 0],
+      [`${PREFIX}${sku}`, options.ageDays ?? 0, options.lookedFor ?? []],
     );
     const productId = rows[0]!.id;
 
@@ -114,7 +115,7 @@ describe('coverage gaps', { skip: !DATABASE_URL && 'DATABASE_URL not set' }, () 
     const report = await getCoverageGaps({ fasciaId });
     const gap = report.gaps.find((entry) => entry.internalSku === `${PREFIX}new`);
     assert.ok(gap);
-    assert.equal(gap.reason, 'never_discovered');
+    assert.equal(gap.standing, 'not_checked');
     assert.equal(report.total, 1);
   });
 
@@ -125,18 +126,42 @@ describe('coverage gaps', { skip: !DATABASE_URL && 'DATABASE_URL not set' }, () 
     assert.equal(report.total, 0);
   });
 
-  it('separates never-looked-at from matched-but-unpriced', async () => {
-    // Both are gaps, but one needs a discovery run and the other needs a scan
-    // — reporting them identically would send someone to the wrong fix.
+  it('says why there is no price, and All products says the same', async () => {
     await product('nothing');
-    await product('pending', { match: 'pending' });
-    await product('confirmed', { match: 'confirmed' });
+    await product('looked-in-one-place', { lookedFor: [competitorId] });
+    await product('looked-everywhere', { lookedFor: watched });
+    await product('page-without-a-price', { match: 'confirmed', lookedFor: watched });
 
+    const { gaps } = await getCoverageGaps({ fasciaId });
+    assert.deepEqual(Object.fromEntries(gaps.map((gap) => [gap.internalSku.slice(PREFIX.length), gap.standing])), {
+      nothing: 'not_checked',
+      'looked-in-one-place': watched.length === 1 ? 'not_sold' : 'not_checked',
+      'looked-everywhere': 'not_sold',
+      'page-without-a-price': 'listed',
+    });
+    const { rows } = await getComparison({ search: PREFIX });
+    for (const row of rows) {
+      assert.equal(gaps.find((gap) => gap.productId === row.product.id)?.standing, row.standing, row.product.internal_sku);
+    }
+  });
+
+  it('counts all of them, though it lists only the newest', async () => {
+    // It used to count what it had fetched, so a whole range read as 501.
+    await query(
+      `WITH made AS (
+         INSERT INTO products (internal_sku, brand, product_name, source, created_at)
+         SELECT $1 || 'many-' || n, 'Alpha', 'Many ' || n, 'manual', now() - interval '3 days' FROM generate_series(1, 600) AS n
+         RETURNING id
+       )
+       INSERT INTO fascia_prices (product_id, fascia_id, price) SELECT id, $2, 100 FROM made`,
+      [PREFIX, fasciaId],
+    );
+    await product('newest');
     const report = await getCoverageGaps({ fasciaId });
-    const by = (sku: string) => report.gaps.find((g) => g.internalSku === `${PREFIX}${sku}`);
-    assert.equal(by('nothing')?.reason, 'never_discovered');
-    assert.equal(by('pending')?.reason, 'awaiting_review');
-    assert.equal(by('confirmed')?.reason, 'matched_but_unpriced');
+    assert.equal(report.total, 601);
+    assert.equal(report.newlyAdded, 601);
+    assert.equal(report.gaps.length, 25);
+    assert.equal(report.gaps[0]!.internalSku, `${PREFIX}newest`);
   });
 
   it('counts how many of the gaps are new lines', async () => {
@@ -148,7 +173,7 @@ describe('coverage gaps', { skip: !DATABASE_URL && 'DATABASE_URL not set' }, () 
     assert.equal(report.newlyAdded, 1, 'a line live for 200 days is not a new line');
   });
 
-  it('puts the newest first, because that is the one worth chasing', async () => {
+  it('puts the newest first', async () => {
     await product('old', { ageDays: 90 });
     await product('recent', { ageDays: 1 });
 
@@ -157,8 +182,7 @@ describe('coverage gaps', { skip: !DATABASE_URL && 'DATABASE_URL not set' }, () 
   });
 
   it('leaves out a product we hold no price for', async () => {
-    // Nothing to compare against, so it is not a coverage gap — it is a
-    // pricing gap, which is a different problem on a different page.
+    // There is nothing of ours to compare, whatever a competitor charges.
     await product('unpriced', { priced: false });
 
     const report = await getCoverageGaps({ fasciaId });
@@ -171,22 +195,5 @@ describe('coverage gaps', { skip: !DATABASE_URL && 'DATABASE_URL not set' }, () 
 
     const report = await getCoverageGaps({ fasciaId });
     assert.equal(report.total, 0);
-  });
-
-  it('offers the uncovered products to discovery, oldest first', async () => {
-    // Oldest-first within the uncovered set, so a backlog drains in the order
-    // it formed instead of newest-first starving whatever missed a run.
-    await product('older', { ageDays: 30 });
-    await product('newer', { ageDays: 1 });
-    await product('already', { match: 'confirmed' });
-
-    const ids = await newestUncoveredProductIds(10);
-    const { rows } = await query<{ internal_sku: string }>(
-      'SELECT internal_sku FROM products WHERE id = ANY($1::bigint[]) ORDER BY created_at ASC',
-      [ids],
-    );
-    const skus = rows.map((r) => r.internal_sku);
-    assert.deepEqual(skus, [`${PREFIX}older`, `${PREFIX}newer`]);
-    assert.ok(!skus.includes(`${PREFIX}already`), 'one already matched is not awaiting discovery');
   });
 });

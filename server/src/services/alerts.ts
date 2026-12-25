@@ -22,8 +22,16 @@ export async function syncUndercutAlerts(
   competitorPrice: number | null,
 ): Promise<void> {
   const { rows: fasciaPrices } = await query<{ fascia_id: number; price: number }>(
-    'SELECT fascia_id, price FROM fascia_prices WHERE product_id = $1',
+    'SELECT fascia_id, price FROM our_live_prices WHERE product_id = $1',
     [productId],
+  );
+
+  // A site that no longer sells it cannot be undercut on it.
+  await query(
+    `UPDATE alerts SET state = 'resolved', resolved_at = now()
+     WHERE type = 'undercut' AND product_id = $1 AND competitor_id = $2 AND state = 'open'
+       AND NOT (fascia_id = ANY($3::bigint[]))`,
+    [productId, competitorId, fasciaPrices.map((fp) => fp.fascia_id)],
   );
   if (fasciaPrices.length === 0) return;
 

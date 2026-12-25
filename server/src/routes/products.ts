@@ -48,16 +48,19 @@ productsRouter.get('/', async (req, res, next) => {
   }
 });
 
+/** In one of our feeds: on sale somewhere, or listed as out of stock. */
+const LISTED = `(p.delisted_at IS NULL OR EXISTS (SELECT 1 FROM fascia_out_of_stock o WHERE o.product_id = p.id))`;
+
 productsRouter.get('/facets', async (_req, res, next) => {
   try {
     const [brands, categories] = await Promise.all([
       query<{ value: string }>(
-        `SELECT DISTINCT brand AS value FROM products
-         WHERE brand <> '' AND delisted_at IS NULL ORDER BY 1`,
+        `SELECT DISTINCT brand AS value FROM products p
+         WHERE brand <> '' AND ${LISTED} ORDER BY 1`,
       ),
       query<{ value: string }>(
-        `SELECT DISTINCT category AS value FROM products
-         WHERE category IS NOT NULL AND category <> '' AND delisted_at IS NULL ORDER BY 1`,
+        `SELECT DISTINCT category AS value FROM products p
+         WHERE category IS NOT NULL AND category <> '' AND ${LISTED} ORDER BY 1`,
       ),
     ]);
     res.json({
@@ -261,11 +264,6 @@ productsRouter.get('/:id/history', async (req, res, next) => {
 
 /**
  * Every enabled competitor's outcome for one product — priced, or why not.
- *
- * `ourPrice` is optional and only used to classify a found price as lower /
- * equal / higher; it comes from whichever fascia the caller is currently
- * comparing against, since price and position are per-fascia everywhere else
- * in the app too.
  */
 productsRouter.get('/:id/coverage', async (req, res, next) => {
   try {
@@ -274,12 +272,7 @@ productsRouter.get('/:id/coverage', async (req, res, next) => {
       res.status(400).json({ error: 'Invalid product id' });
       return;
     }
-    const rawOurPrice = req.query.ourPrice;
-    const ourPrice =
-      typeof rawOurPrice === 'string' && rawOurPrice !== '' && Number.isFinite(Number(rawOurPrice))
-        ? Number(rawOurPrice)
-        : null;
-    res.json(await getProductCoverage(id, ourPrice));
+    res.json(await getProductCoverage(id));
   } catch (err) {
     next(err);
   }

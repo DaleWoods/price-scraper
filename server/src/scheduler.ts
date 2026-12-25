@@ -163,7 +163,8 @@ async function claim(name: string, occurrence: string): Promise<boolean> {
 
 /** Collect feeds, then scan. Exported so Admin can trigger it by hand. */
 export async function runNightlyJob(): Promise<{ feeds: string; scan: string }> {
-  const summary = { feeds: 'skipped', scan: 'not started' };
+  // Shown on Admin as they are, so written to be read there.
+  const summary = { feeds: 'Feeds not collected', scan: 'No check started' };
 
   // Keep the index of our own product addresses fresh, so a check by
   // manufacturer reference tomorrow does not wait for it to be rebuilt.
@@ -173,12 +174,14 @@ export async function runNightlyJob(): Promise<{ feeds: string; scan: string }> 
 
   const ingest = await ingestFeedsFromSource();
   if (!ingest.configured) {
-    summary.feeds = 'no feed location configured — catalogue not refreshed';
+    summary.feeds = 'Feeds not collected: the app has not been told where they are';
     logger.warn('scheduler', summary.feeds);
   } else {
     const imported = ingest.outcomes.filter((entry) => entry.status === 'imported').length;
     const failed = ingest.outcomes.filter((entry) => entry.status === 'failed').length;
-    summary.feeds = `${imported} imported, ${failed} failed, ${ingest.outcomes.length} site(s) checked`;
+    const unchanged = ingest.outcomes.length - imported - failed;
+    summary.feeds =
+      `Feeds: ${imported} new, ${unchanged} already up to date or not there yet` + (failed > 0 ? `, ${failed} failed` : '');
   }
 
   // Deliberately not conditional on the feed import succeeding. A stale
@@ -188,11 +191,11 @@ export async function runNightlyJob(): Promise<{ feeds: string; scan: string }> 
   if (underWay !== null) {
     // Most likely one that a restart cut off and the app has picked up again.
     // It is doing what this job came to do, so it is not a failure.
-    summary.scan = `run #${underWay} was already checking`;
+    summary.scan = `Check #${underWay} was already running`;
     return summary;
   }
   const run = await startRun({ mode: 'both', trigger: 'scheduled' });
-  summary.scan = `run #${run.id} started`;
+  summary.scan = `Check #${run.id} started`;
 
   return summary;
 }
@@ -223,7 +226,7 @@ async function tick(): Promise<void> {
       await recordRun(
         NIGHTLY_JOB,
         'ok',
-        `feeds: ${summary.feeds}; scan: ${summary.scan}`,
+        `${summary.feeds}. ${summary.scan}.`,
         Date.now() - startedAt,
       );
       logger.info('scheduler', `nightly job started: ${summary.feeds}; ${summary.scan}`);

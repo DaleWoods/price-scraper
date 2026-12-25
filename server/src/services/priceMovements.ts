@@ -129,7 +129,7 @@ export async function getPriceMovements(options: {
                       po.observed_at,
                       lag(po.price)      OVER w AS previous_price,
                       lag(po.observed_at) OVER w AS previous_observed_at
-               FROM price_observations po
+               FROM competitor_prices po
                WINDOW w AS (PARTITION BY po.product_id, po.competitor_id ORDER BY po.observed_at)
              )
              SELECT r.product_id,
@@ -148,7 +148,7 @@ export async function getPriceMovements(options: {
              FROM ranked r
              JOIN products p ON p.id = r.product_id
              JOIN competitors c ON c.id = r.competitor_id
-             LEFT JOIN fascia_prices fp
+             LEFT JOIN our_live_prices fp
                ON fp.product_id = r.product_id AND fp.fascia_id = $2
              WHERE r.observed_at >= now() - ($1::int * interval '1 day')
                AND r.previous_price IS NOT NULL
@@ -181,7 +181,7 @@ export async function getPriceMovements(options: {
                     fp.currency
              FROM fascia_price_history h
              JOIN products p ON p.id = h.product_id
-             LEFT JOIN fascia_prices fp
+             LEFT JOIN our_live_prices fp
                ON fp.product_id = h.product_id AND fp.fascia_id = h.fascia_id
              WHERE h.fascia_id = $2
                AND h.recorded_at >= now() - ($1::int * interval '1 day')

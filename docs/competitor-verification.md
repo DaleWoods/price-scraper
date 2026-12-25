@@ -5,9 +5,14 @@ evidence: what was checked, what was observed, and when. A competitor is only
 enabled once it has a row below saying someone looked at three real listings and
 the extracted price matched the page.
 
-**Nothing here has been verified yet.** All eleven rows read UNVERIFIED, for the
-reason set out in the next section. Ernest Jones ships enabled but was written
-under the same conditions as the other ten, so it carries the same caveat.
+> **Out of date from here down, kept for the reasoning.** The competitors were
+> checked against their live sites on 13 November 2026, from a machine with
+> ordinary internet access. What was found is in the README (*Status at a
+> glance*) and in the `_notes` of each file in `competitors/`. Beaverbrooks,
+> Ernest Jones and Fraser Hart are the three switched on.
+
+At the time of writing nothing here had been verified: all eleven rows read
+UNVERIFIED, for the reason set out in the next section.
 
 ## Why the table is empty
 
@@ -199,7 +204,7 @@ The sync deliberately **preserves `enabled` overrides made in the Admin UI**, so
 a competitor toggled off there stays off even after you set `"enabled": true` in
 the file. Check Admin → Competitors afterwards and toggle there if needed.
 
-Then, one competitor at a time: run a single-product scan from Scrape runs,
+Then, one competitor at a time: run a single-product check from Check history,
 read the run detail for real outcomes rather than errors, and check the hosting
 compute usage before adding the next. Three enabled competitors is a sensible
 first target, not eleven — enabling all ten dormant configs at once multiplies
@@ -216,7 +221,7 @@ expect.
 
 Run the URL through **Admin → Test a product URL**. A refusal now reports what
 refused us and what would get past it, and the same cause is stored per run item
-and totalled per competitor in **Scrape health**. Four different problems hide
+and totalled per competitor in **Admin → How well each competitor can be read**. Four different problems hide
 behind the word "blocked" and only one of them justifies spending money:
 
 | What it says | What it means | What to do |

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import {
   api,
@@ -9,15 +9,17 @@ import {
   type FeedIngestReport,
   type FeedJob,
   type FeedProgressItem,
-  type LookupCompetitor,
   type LookupResult,
+  type LookupStanding,
   type RecentBatch,
   type RecentLookup,
 } from '../api';
 import { CompetitorLabel, CompetitorLogo } from '../components/CompetitorLogo';
+import { LeadTime, PriceTable, signedPct, StandingTiles } from '../components/prices';
 import { ProductImage } from '../components/ProductImage';
 import { RunProgressPanel } from '../components/RunProgress';
-import { Alert, Card, EmptyState, useToast } from '../components/ui';
+import { Alert, Card, EmptyState, PriceAge, useToast } from '../components/ui';
+import { against, byGap, countStandings, lineFromLookup, offerFromLookup, type OurOffer, type TheirOffer } from '../priceLine';
 import { parseSkuList } from '../skuList';
 
 /**
@@ -230,7 +232,7 @@ function ListCard({ onStarted }: { onStarted: (batchId: number) => void }) {
           <span>Choose a file</span>
           <span className="xs muted">
             Excel (.xlsx) or CSV, one per row — columns headed SKU, ID, GTIN, EAN, barcode, MPN or reference are
-            read, or the first column if none is. Up to 500 products are checked in minutes.
+            read, or the first column if none is. Up to 5,000 at once; 500 or fewer is much quicker.
           </span>
         </label>
       )}
@@ -246,7 +248,7 @@ function ListCard({ onStarted }: { onStarted: (batchId: number) => void }) {
 function BatchCard({ batchId }: { batchId: number }) {
   const [batch, setBatch] = useState<BatchResult | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const [filter, setFilter] = useState<'all' | 'dearer' | 'cheapest' | 'none'>('all');
+  const [standing, setStanding] = useState<LookupStanding | null>(null);
   const [sortByGap, setSortByGap] = useState(false);
   // When the page last heard from the server, and whether it is struggling to.
   const [updatedAt, setUpdatedAt] = useState<number | null>(null);
@@ -290,79 +292,16 @@ function BatchCard({ batchId }: { batchId: number }) {
     };
   }, [batchId]);
 
+  const lines = useMemo(() => (batch?.products ?? []).map(lineFromLookup), [batch]);
+
   if (error && !batch) return <Alert tone="danger">{error} Trying again…</Alert>;
   if (!batch) return null;
 
   const competitors =
     batch.products[0]?.competitors.map((c) => ({ slug: c.slug, name: c.name, hasLogo: c.hasLogo })) ?? [];
-  // The biggest saving a competitor offers on each product: negative when
-  // someone is cheaper than us, as a share of our price.
-  const worstGap = (product: LookupResult): number | null => {
-    const ours = product.product.price;
-    const prices = product.competitors.filter((c) => c.status === 'found' && c.price != null).map((c) => c.price!);
-    if (ours == null || ours <= 0 || prices.length === 0) return null;
-    return (Math.min(...prices) - ours) / ours;
-  };
-  const isDearer = (product: LookupResult) => (worstGap(product) ?? 0) < -0.00001;
-  const isFound = (product: LookupResult) => product.competitors.some((c) => c.status === 'found');
-  const cheaperSomewhere = batch.products.filter(isDearer).length;
-  const foundSomewhere = batch.products.filter(isFound).length;
-  const weAreCheapest = batch.products.filter((product) => isFound(product) && !isDearer(product)).length;
-  const notFound = batch.products.length - foundSomewhere;
-
-  let shown = batch.products.filter((product) =>
-    filter === 'dearer'
-      ? isDearer(product)
-      : filter === 'cheapest'
-        ? isFound(product) && !isDearer(product)
-        : filter === 'none'
-          ? !isFound(product)
-          : true,
-  );
-  if (sortByGap) shown = [...shown].sort((a, b) => (worstGap(a) ?? Infinity) - (worstGap(b) ?? Infinity));
   const done = batch.status === 'done';
-
-  const download = () => {
-    const header = [
-      'SKU',
-      'Brand',
-      'Product',
-      'Reference',
-      'Our price',
-      'Our stock',
-      'Our lead time',
-      'Our link',
-      ...competitors.flatMap((c) => [`${c.name} price`, `${c.name} stock`, `${c.name} lead time`, `${c.name} link`]),
-    ];
-    const lines = batch.products.map((product) => [
-      product.product.sku,
-      product.product.brand,
-      product.product.name,
-      product.product.mpn ?? '',
-      product.product.price ?? '',
-      product.product.inStock === false ? 'Out of stock' : product.product.inStock ? 'In stock' : '',
-      product.product.leadText ?? '',
-      product.product.url ?? '',
-      ...competitors.flatMap((c) => {
-        const entry = product.competitors.find((row) => row.slug === c.slug);
-        if (entry?.status !== 'found') return [entry?.status === 'not_found' ? 'Not sold here' : '', '', '', entry?.url ?? ''];
-        return [
-          entry.price ?? '',
-          entry.inStock === false ? 'Out of stock' : entry.inStock ? 'In stock' : '',
-          entry.leadText ?? '',
-          entry.url ?? '',
-        ];
-      }),
-    ]);
-    const csv = [header, ...lines]
-      .map((line) => line.map((cell) => `"${String(cell).replace(/"/g, '""')}"`).join(','))
-      .join('\n');
-    const link = document.createElement('a');
-    link.href = URL.createObjectURL(new Blob([csv], { type: 'text/csv' }));
-    link.download = `price-check-${batch.id}.csv`;
-    link.click();
-    URL.revokeObjectURL(link.href);
-  };
+  let shown = standing ? lines.filter((line) => line.standing === standing) : lines;
+  if (sortByGap) shown = [...shown].sort(byGap);
 
   return (
     <Card bodyless>
@@ -390,14 +329,14 @@ function BatchCard({ batchId }: { batchId: number }) {
           </span>
         )}
         {batch.products.length > 0 && (
-          <button type="button" className="btn btn--sm" onClick={download}>
-            Download CSV
-          </button>
+          <a className="btn btn--sm" href={`/api/lookup/batch/${batch.id}/export.xlsx`} download>
+            Download Excel
+          </a>
         )}
       </div>
 
       {batch.status === 'finding' && (
-        <div style={{ padding: 'var(--sp-5) var(--sp-6) 0' }}>
+        <div className="card-strip">
           <div className="run-progress">
             <div className="feed-progress__head">
               <strong>
@@ -420,33 +359,20 @@ function BatchCard({ batchId }: { batchId: number }) {
       )}
 
       {batch.runId != null && (batch.status === 'checking' || batch.status === 'done') && (
-        <div style={{ padding: 'var(--sp-5) var(--sp-6) 0' }}>
+        <div className="card-strip">
           <RunProgressPanel runId={batch.runId} />
         </div>
       )}
 
-      {batch.products.length > 0 && (
-        <div className="tallies">
-          {(
-            [
-              ['all', 'Products checked', batch.products.length, ''],
-              ['dearer', 'Cheaper elsewhere', cheaperSomewhere, 'higher'],
-              ['cheapest', 'We are cheapest or level', weAreCheapest, 'lower'],
-              ['none', done ? 'Not found at any competitor' : 'Not found yet', notFound, ''],
-            ] as const
-          ).map(([key, label, count, tone]) => (
-            <button
-              key={key}
-              type="button"
-              className={`tally${filter === key ? ' tally--active' : ''}${tone ? ` tally--${tone}` : ''}`}
-              onClick={() => setFilter(key)}
-              aria-pressed={filter === key}
-            >
-              <span className="tally__value">{count.toLocaleString('en-GB')}</span>
-              <span className="tally__label">{label}</span>
-            </button>
-          ))}
-        </div>
+      {lines.length > 0 && (
+        <StandingTiles
+          total={lines.length}
+          allLabel="Products on this list"
+          counts={countStandings(lines)}
+          main={['higher', 'equal', 'lower', 'not_sold', done ? 'could_not_check' : 'checking']}
+          selected={standing}
+          onSelect={setStanding}
+        />
       )}
 
       {batch.unresolved.length > 0 && (
@@ -461,7 +387,7 @@ function BatchCard({ batchId }: { batchId: number }) {
       {batch.products.length > 0 && (
         <div className="list-tools">
           <span className="small muted">
-            Showing {shown.length.toLocaleString('en-GB')} of {batch.products.length.toLocaleString('en-GB')}
+            Showing {shown.length.toLocaleString('en-GB')} of {lines.length.toLocaleString('en-GB')}
             {!done && ' — prices appear as they arrive'}
           </span>
           <span className="grow" />
@@ -472,159 +398,12 @@ function BatchCard({ batchId }: { batchId: number }) {
         </div>
       )}
 
-      {batch.products.length > 0 && (
-        <div className="table-wrap">
-          <table className="table table--list">
-            <thead>
-              <tr>
-                <th>Product</th>
-                <th className="num">Our price</th>
-                {competitors.map((c) => (
-                  <th key={c.slug} className="num">
-                    <span className="th-competitor">
-                      <CompetitorLogo slug={c.slug} displayName={c.name} hasLogo={c.hasLogo} size="sm" />
-                      {c.name}
-                    </span>
-                  </th>
-                ))}
-              </tr>
-            </thead>
-            <tbody>
-              {shown.map((product) => (
-                <tr key={product.product.id}>
-                  <td>
-                    <div className="list-product">
-                      <ProductImage className="thumb" imageUrl={product.product.imageUrl} sku={product.product.sku} width={52} />
-                      <div>
-                        <div className="xs list-product__brand">{product.product.brand}</div>
-                        <a className="cell-primary" href={`/check?product=${product.product.id}`}>
-                          {product.product.name}
-                        </a>
-                        <div className="cell-secondary xs">
-                          <span className="mono">{product.product.sku}</span>
-                          {product.product.url && (
-                            <>
-                              {' · '}
-                              <a href={product.product.url} target="_blank" rel="noreferrer">
-                                View on {product.product.siteName ?? 'our site'} ↗
-                              </a>
-                            </>
-                          )}
-                        </div>
-                      </div>
-                    </div>
-                  </td>
-                  <td className="num">
-                    <span className="price-cell">
-                      {product.product.price != null && <strong>{formatMoney(product.product.price)}</strong>}
-                      {(product.product.onSale || product.product.wasPrice != null) && (
-                        <span className="tag tag--sale tag--sm">Our sale</span>
-                      )}
-                      {product.product.inStock === false && <span className="tag tag--oos tag--sm">Out of stock</span>}
-                      <LeadTime text={product.product.leadText} />
-                      {product.product.price == null && product.product.inStock !== false && (
-                        <span
-                          className="xs muted"
-                          title="Our feed gives no price for this product: it is out of stock or its price is hidden. Update from the feeds to see which."
-                        >
-                          No price in our feed
-                        </span>
-                      )}
-                    </span>
-                  </td>
-                  {competitors.map((c) => (
-                    <td key={c.slug} className="num nowrap">
-                      <PriceCell
-                        entry={product.competitors.find((row) => row.slug === c.slug)}
-                        ours={product.product.price}
-                        ourLeadDays={product.product.leadDays ?? null}
-                      />
-                    </td>
-                  ))}
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
+      {shown.length > 0 ? (
+        <PriceTable lines={shown} competitors={competitors} hrefFor={(line) => `/check?product=${line.id}`} />
+      ) : (
+        lines.length > 0 && <EmptyState title="No products here" body="Choose another tile above to see the rest." />
       )}
     </Card>
-  );
-}
-
-/**
- * How soon a product arrives. Against ours, a competitor's is marked slower or
- * quicker: a cheaper price that takes weeks longer is not the same offer.
- */
-function LeadTime({
-  text,
-  days,
-  ourDays,
-}: {
-  text: string | null | undefined;
-  days?: number | null;
-  ourDays?: number | null;
-}) {
-  if (!text) return null;
-  const tone =
-    days == null || ourDays == null ? '' : days > ourDays ? 'lead--slower' : days < ourDays ? 'lead--quicker' : '';
-  const title =
-    tone === 'lead--slower'
-      ? 'Slower than ours'
-      : tone === 'lead--quicker'
-        ? 'Quicker than ours'
-        : 'Delivery, as the product page states it';
-  return (
-    <span className={`lead ${tone}`} title={title}>
-      {text}
-    </span>
-  );
-}
-
-function PriceCell({
-  entry,
-  ours,
-  ourLeadDays,
-}: {
-  entry: LookupCompetitor | undefined;
-  ours: number | null;
-  ourLeadDays?: number | null;
-}) {
-  if (!entry) return <span className="muted">—</span>;
-  if (entry.status === 'checking') return <span className="spinner" />;
-  if (entry.status === 'blocked' || entry.status === 'error') {
-    // They do list it (there is a page), but its price could not be read.
-    if (entry.url) {
-      return (
-        <span className="price-cell">
-          <a className="xs" href={entry.url} target="_blank" rel="noreferrer" title={entry.note ?? undefined}>
-            Listed, no price read ↗
-          </a>
-          {entry.inStock === false && <span className="tag tag--oos tag--sm">Out of stock</span>}
-        </span>
-      );
-    }
-    return <span className="xs muted" title={entry.note ?? undefined}>Couldn't check</span>;
-  }
-  if (entry.status === 'not_checked') return <span className="xs muted">Not checked yet</span>;
-  if (entry.status !== 'found' || entry.price == null) {
-    return (
-      <span className="xs muted" title="No product with the same barcode or reference was found on this site.">
-        Not sold here
-      </span>
-    );
-  }
-  const tone =
-    ours == null ? '' : entry.price < ours - 0.005 ? 'price--higher' : entry.price > ours + 0.005 ? 'price--lower' : '';
-  return (
-    <span className="price-cell">
-      <a className={`price price--link ${tone}`} href={entry.url ?? undefined} target="_blank" rel="noreferrer">
-        {formatMoney(entry.price)} ↗
-      </a>
-      <GapPill price={entry.price} ours={ours} compact />
-      {entry.onSale && <span className="tag tag--sale tag--sm">Sale</span>}
-      {entry.inStock === false && <span className="tag tag--oos tag--sm">Out of stock</span>}
-      <LeadTime text={entry.leadText} days={entry.leadDays} ourDays={ourLeadDays} />
-    </span>
   );
 }
 
@@ -883,14 +662,15 @@ function RecentCard({
                     </span>
                     <div>
                       <div className="cell-primary">{row.fileName ?? `List #${row.id}`}</div>
-                      <div className="cell-secondary xs">List of {row.total.toLocaleString('en-GB')}</div>
+                      <div className="cell-secondary xs">
+                        List of {row.total.toLocaleString('en-GB')} · {relativeTime(row.createdAt)}
+                      </div>
                     </div>
                   </div>
                 </td>
                 <td className="num">
                   <span className="badge badge--neutral">{row.products.toLocaleString('en-GB')} products</span>
                 </td>
-                <td className="num muted">{relativeTime(row.createdAt)}</td>
               </tr>
             ))}
             {recent.map((row) => (
@@ -902,7 +682,9 @@ function RecentCard({
                       <div className="cell-primary">
                         {row.brand} {row.name}
                       </div>
-                      <div className="cell-secondary mono xs">{row.sku}</div>
+                      <div className="cell-secondary xs">
+                        <span className="mono">{row.sku}</span> · {relativeTime(row.lookedUpAt)}
+                      </div>
                     </div>
                   </div>
                 </td>
@@ -915,7 +697,6 @@ function RecentCard({
                     <span className="badge badge--neutral">none found</span>
                   )}
                 </td>
-                <td className="num muted">{relativeTime(row.lookedUpAt)}</td>
               </tr>
             ))}
           </tbody>
@@ -927,100 +708,106 @@ function RecentCard({
 
 /* ---------- One product's result ------------------------------------------------- */
 
-/** How a competitor's price sits against ours: what the colour and words say. */
-function gapOf(price: number | null, ours: number | null) {
-  if (price == null || ours == null || ours <= 0) return null;
-  const diff = Math.round((price - ours) * 100) / 100;
-  const pct = (diff / ours) * 100;
-  if (Math.abs(diff) < 0.01) return { tone: 'equal' as const, diff: 0, pct: 0, text: 'Same price as us' };
-  return diff < 0
-    ? { tone: 'higher' as const, diff, pct, text: `${formatMoney(-diff)} cheaper than us` }
-    : { tone: 'lower' as const, diff, pct, text: `${formatMoney(diff)} dearer than us` };
-}
-
-const signedPct = (pct: number) => `${pct > 0 ? '+' : '−'}${Math.abs(pct).toFixed(1)}%`;
-
-function GapPill({ price, ours, compact = false }: { price: number | null; ours: number | null; compact?: boolean }) {
-  const gap = gapOf(price, ours);
-  if (!gap) return null;
-  if (gap.tone === 'equal') return <span className="gap gap--equal">{compact ? 'Same' : gap.text}</span>;
-  return (
-    <span className={`gap gap--${gap.tone}`}>
-      {compact ? signedPct(gap.pct) : `${gap.text} · ${signedPct(gap.pct)}`}
-    </span>
-  );
-}
-
+/** The one sentence at the top of a result: where we stand, and against whom. */
 function Verdict({ result }: { result: LookupResult }) {
-  const ours = result.product.price;
+  const { standing, cheapest } = result;
   const found = result.competitors.filter((row) => row.status === 'found' && row.price != null);
-  if (result.running && found.length === 0) {
-    return (
-      <div className="verdict verdict--neutral">
-        <span className="spinner" /> Checking every competitor for this exact product…
-      </div>
-    );
-  }
-  if (found.length === 0) {
-    return (
-      <div className="verdict verdict--neutral">
-        No competitor we can read sells this exact product — nothing to compare against.
-      </div>
-    );
-  }
-  if (ours == null) {
-    return <div className="verdict verdict--neutral">Found at {found.length}, but our own price couldn't be read.</div>;
-  }
-  const cheaperAll = found.filter((row) => row.price! < ours - 0.005).sort((a, b) => a.price! - b.price!);
-  // Cheaper but out of stock is not someone a customer can buy from today.
-  const cheaper = cheaperAll.filter((row) => row.inStock !== false);
-  const cheaperButOut = cheaperAll.filter((row) => row.inStock === false);
-  const same = found.filter((row) => Math.abs(row.price! - ours) < 0.005);
-  const of = `${found.length} competitor${found.length === 1 ? '' : 's'}`;
+  const names = (rows: { name: string }[]) => rows.map((row) => row.name).join(' and ');
+  const sellers = `${found.length} competitor${found.length === 1 ? '' : 's'}`;
+  const gap = cheapest?.deltaAbs != null ? formatMoney(Math.abs(cheapest.deltaAbs)) : null;
+  const share = `(${Math.abs(cheapest?.deltaPct ?? 0).toFixed(1)}%)`;
+  // Out of stock and cheaper: worth knowing, but nobody can buy it there today.
+  const ours = result.product.price;
+  const cheaperButOut = found.filter((row) => row.inStock === false && ours != null && row.price! < ours - 0.005);
+  const alsoOut =
+    cheaperButOut.length > 0
+      ? ` ${names(cheaperButOut)} ${cheaperButOut.length === 1 ? 'is' : 'are'} cheaper than us but out of stock.`
+      : '';
 
-  if (cheaper.length > 0) {
-    const best = cheaper[0]!;
-    const gap = gapOf(best.price, ours)!;
+  if (standing === 'higher' && cheapest) {
+    const below = found.filter((row) => row.inStock !== false && row.price! < ours! - 0.005);
+    const theirs = found.find((row) => row.slug === cheapest.slug);
     return (
-      <div className="verdict verdict--higher">
-        <span className="verdict__icon" aria-hidden>
-          ↓
-        </span>
-        <div>
-          <strong>
-            {best.name} is {formatMoney(ours - best.price!)} cheaper than us ({signedPct(gap.pct)})
-          </strong>
-          <div className="small">
-            {cheaper.length === 1
-              ? `The only one of ${of} below our price${best.onSale ? ' — and it is a sale price' : ''}.`
-              : `${cheaper.length} of ${of} are below our price.`}
-            {cheaperButOut.length > 0 &&
-              ` ${cheaperButOut.map((row) => row.name).join(', ')} ${cheaperButOut.length === 1 ? 'is' : 'are'} cheaper too, but out of stock.`}
-          </div>
-        </div>
-      </div>
+      <Sentence tone="higher" icon="↓" lead={`${cheapest.name} is ${gap} cheaper than us ${share}`}>
+        {below.length} of {sellers} selling it {below.length === 1 ? 'charges' : 'charge'} less than us
+        {theirs?.onSale ? `. ${cheapest.name}'s price is a sale price` : ''}.{alsoOut}
+      </Sentence>
     );
   }
-  return (
-    <div className={`verdict ${same.length > 0 ? 'verdict--equal' : 'verdict--lower'}`}>
-      <span className="verdict__icon" aria-hidden>
-        {same.length > 0 ? '=' : '✓'}
-      </span>
-      <div>
-        <strong>
-          {cheaperButOut.length > 0
-            ? "We're the cheapest that's in stock"
-            : same.length > 0
-              ? 'Nobody is cheaper than us'
-              : 'We are the cheapest'}
-        </strong>
-        <div className="small">
-          {same.length > 0
-            ? `${same.map((row) => row.name).join(', ')} match${same.length === 1 ? 'es' : ''} our price; checked against ${of}.`
-            : `Every one of ${of} that sells it charges more.`}
-          {cheaperButOut.length > 0 &&
-            ` ${cheaperButOut.map((row) => row.name).join(', ')} ${cheaperButOut.length === 1 ? 'is' : 'are'} cheaper, but out of stock — a sale we can win.`}
+  if (standing === 'equal' && cheapest) {
+    return (
+      <Sentence tone="equal" icon="=" lead={`Same price as ${cheapest.name}`}>
+        Nobody with it in stock charges less.{alsoOut}
+      </Sentence>
+    );
+  }
+  if (standing === 'lower' && cheapest) {
+    return (
+      <Sentence tone="lower" icon="✓" lead={`We're ${gap} cheaper than anyone else ${share}`}>
+        The next cheapest with it in stock is {cheapest.name}, at {formatMoney(cheapest.price)}.{alsoOut}
+      </Sentence>
+    );
+  }
+
+  const elsewhere = cheapest ? ` The cheapest competitor with it in stock is ${cheapest.name}, at ${formatMoney(cheapest.price)}.` : '';
+  switch (standing) {
+    case 'checking':
+      return (
+        <div className="verdict verdict--neutral">
+          <span className="spinner" /> Checking every competitor for this exact product…
         </div>
+      );
+    case 'unavailable':
+      return <Sentence lead="Every competitor that lists it is out of stock">Their prices are shown below.</Sentence>;
+    case 'listed':
+      return (
+        <Sentence lead="A competitor lists it, but we couldn't read their price">
+          The page is linked below, so the price can be seen there.
+        </Sentence>
+      );
+    case 'ours_out_of_stock':
+      return <Sentence lead="We're out of stock">There is no live price of ours to compare.{elsewhere}</Sentence>;
+    case 'no_price':
+      return <Sentence lead="We have no price for it">There is nothing to compare with.{elsewhere}</Sentence>;
+    case 'not_sold':
+      return (
+        <Sentence lead="No competitor sells this exact product">
+          Nothing they list has the same barcode or manufacturer's reference.
+        </Sentence>
+      );
+    case 'could_not_check':
+      return (
+        <Sentence lead="We couldn't check every competitor">
+          {names(result.competitors.filter((row) => offerFromLookup(row).state === 'could_not_check'))} didn't answer, so
+          we can't say whether they sell it. The others don't.
+        </Sentence>
+      );
+    default:
+      return <Sentence lead="Not checked yet">Press Check again to look at every competitor.</Sentence>;
+  }
+}
+
+function Sentence({
+  tone = 'neutral',
+  icon,
+  lead,
+  children,
+}: {
+  tone?: 'higher' | 'equal' | 'lower' | 'neutral';
+  icon?: string;
+  lead: string;
+  children: ReactNode;
+}) {
+  return (
+    <div className={`verdict verdict--${tone}`}>
+      {icon && (
+        <span className="verdict__icon" aria-hidden>
+          {icon}
+        </span>
+      )}
+      <div>
+        <strong>{lead}</strong>
+        <div className="small">{children}</div>
       </div>
     </div>
   );
@@ -1030,11 +817,9 @@ function Verdict({ result }: { result: LookupResult }) {
  * Every price found on one line, with ours marked: where we sit is seen at a
  * glance, before reading a single number.
  */
-function PriceLadder({ result }: { result: LookupResult }) {
-  const ours = result.product.price;
-  const found = result.competitors.filter((row) => row.status === 'found' && row.price != null);
-  if (ours == null || found.length === 0) return null;
-  const prices = [ours, ...found.map((row) => row.price!)];
+function PriceLadder({ ours, offers }: { ours: OurOffer; offers: Competitor[] }) {
+  if (ours.price == null || offers.length === 0) return null;
+  const prices = [ours.price, ...offers.map((row) => row.offer.price!)];
   const low = Math.min(...prices);
   const high = Math.max(...prices);
   const span = high - low;
@@ -1043,17 +828,17 @@ function PriceLadder({ result }: { result: LookupResult }) {
   return (
     <div className="ladder" aria-label="Prices from lowest to highest">
       <div className="ladder__track">
-        {found.map((row) => (
+        {offers.map(({ slug, name, hasLogo, offer }) => (
           <span
-            key={row.slug}
-            className={`ladder__dot ladder__dot--${gapOf(row.price, ours)?.tone ?? 'equal'}`}
-            style={{ left: `${at(row.price!)}%` }}
-            title={`${row.name}: ${formatMoney(row.price)}`}
+            key={slug}
+            className={`ladder__dot${offer.inStock === false ? ' ladder__dot--out' : ''}`}
+            style={{ left: `${at(offer.price!)}%` }}
+            title={`${name}: ${formatMoney(offer.price)}${offer.inStock === false ? ', out of stock' : ''}`}
           >
-            <CompetitorLogo slug={row.slug} displayName={row.name} hasLogo={row.hasLogo} size="sm" />
+            <CompetitorLogo slug={slug} displayName={name} hasLogo={hasLogo} size="sm" />
           </span>
         ))}
-        <span className="ladder__us" style={{ left: `${at(ours)}%` }} title={`Us: ${formatMoney(ours)}`}>
+        <span className="ladder__us" style={{ left: `${at(ours.price)}%` }} title={`Us: ${formatMoney(ours.price)}`}>
           Us
         </span>
       </div>
@@ -1065,43 +850,56 @@ function PriceLadder({ result }: { result: LookupResult }) {
   );
 }
 
-function CompetitorTile({
-  row,
-  ours,
-  ourLeadDays,
-}: {
-  row: LookupCompetitor;
-  ours: number | null;
-  ourLeadDays?: number | null;
-}) {
-  const tone = gapOf(row.price, ours)?.tone ?? 'equal';
+/** A competitor and what they have for this product. */
+interface Competitor {
+  slug: string;
+  name: string;
+  hasLogo?: boolean;
+  matchedOn: string | null;
+  offer: TheirOffer;
+}
+
+function CompetitorTile({ row, ours }: { row: Competitor; ours: OurOffer }) {
+  const { offer } = row;
+  const gap = against(offer, ours);
   return (
-    <article className={`ctile ctile--${tone}`}>
+    <article className={`ctile ctile--${gap?.tone ?? 'equal'}`}>
       <header className="ctile__head">
         <CompetitorLabel slug={row.slug} displayName={row.name} hasLogo={row.hasLogo} className="ctile__name" />
-        {row.inStock === false ? (
+        {offer.inStock === false ? (
           <span className="tag tag--oos">Out of stock</span>
-        ) : row.inStock ? (
+        ) : offer.inStock ? (
           <span className="ctile__stock">In stock</span>
         ) : null}
-        <LeadTime text={row.leadText} days={row.leadDays} ourDays={ourLeadDays} />
+        <LeadTime text={offer.leadText} days={offer.leadDays} ourDays={ours.leadDays} />
       </header>
       <div className="ctile__price">
-        {formatMoney(row.price)}
-        {row.onSale && <span className="tag tag--sale">On sale</span>}
+        {formatMoney(offer.price)}
+        {offer.onSale && <span className="tag tag--sale">On sale</span>}
       </div>
-      {row.onSale && row.wasPrice != null && row.price != null && (
+      {offer.onSale && offer.wasPrice != null && offer.price != null && (
         <div className="small muted">
-          was <s>{formatMoney(row.wasPrice)}</s> · saving {formatMoney(row.wasPrice - row.price)}
+          was <s>{formatMoney(offer.wasPrice)}</s> · saving {formatMoney(offer.wasPrice - offer.price)}
         </div>
       )}
-      <GapPill price={row.price} ours={ours} />
+      {gap && (
+        <span className={`gap gap--${gap.tone}`}>
+          {gap.tone === 'equal'
+            ? 'Same price as us'
+            : `${formatMoney(Math.abs(gap.diff))} ${gap.tone === 'higher' ? 'cheaper' : 'dearer'} than us · ${signedPct(gap.pct)}`}
+        </span>
+      )}
       <div className="ctile__meta xs muted">
         Same {row.matchedOn === 'reference' ? 'manufacturer reference' : 'barcode'}
-        {row.seenAt && <> · seen {relativeTime(row.seenAt)}</>}
+        {offer.seenAt && (
+          <>
+            {' · seen '}
+            <PriceAge observedAt={offer.seenAt} />
+          </>
+        )}
       </div>
-      {row.url && (
-        <a className="btn btn--sm ctile__link" href={row.url} target="_blank" rel="noreferrer">
+      {offer.url && (
+        <a className="btn btn--sm ctile__link" href={offer.url} target="_blank" rel="noreferrer">
           View at {row.name} ↗
         </a>
       )}
@@ -1111,17 +909,18 @@ function CompetitorTile({
 
 function ResultCard({ result, onRecheck }: { result: LookupResult; onRecheck: () => void }) {
   const { product } = result;
-  const ours = product.price;
+  const { ours } = lineFromLookup(result);
+  const all = result.competitors.map((entry): Competitor => ({ ...entry, offer: offerFromLookup(entry) }));
+  const at = (state: TheirOffer['state']) => all.filter((row) => row.offer.state === state);
 
-  const found = result.competitors
-    .filter((row) => row.status === 'found' && row.price != null)
-    .sort((a, b) => a.price! - b.price!);
-  const checking = result.competitors.filter((row) => row.status === 'checking');
-  const notSold = result.competitors.filter((row) => row.status === 'not_found');
-  const couldNot = result.competitors.filter(
-    (row) => row.status === 'blocked' || row.status === 'error' || (row.status === 'found' && row.price == null),
-  );
-  const notChecked = result.competitors.filter((row) => row.status === 'not_checked');
+  const priced = at('priced').sort((a, b) => a.offer.price! - b.offer.price!);
+  const listed = at('listed');
+  const checking = at('checking');
+  const elsewhere = [
+    { label: 'Not sold at', rows: at('not_sold') },
+    { label: "Couldn't check", rows: at('could_not_check') },
+    { label: 'Not checked yet:', rows: at('not_checked') },
+  ].filter(({ rows }) => rows.length > 0);
 
   return (
     <Card bodyless>
@@ -1149,14 +948,14 @@ function ResultCard({ result, onRecheck }: { result: LookupResult; onRecheck: ()
             <div>
               <div className="xs muted">Our price{product.siteName ? ` at ${product.siteName}` : ''}</div>
               <div className="result__amount">
-                {formatMoney(ours)}
-                {(product.onSale || product.wasPrice != null) && <span className="tag tag--sale">On sale</span>}
-                {product.inStock === false && <span className="tag tag--oos">Out of stock</span>}
-                <LeadTime text={product.leadText} />
+                {formatMoney(ours.price)}
+                {ours.onSale && <span className="tag tag--sale">On sale</span>}
+                {ours.inStock === false && <span className="tag tag--oos">Out of stock</span>}
+                <LeadTime text={ours.leadText} />
               </div>
-              {product.wasPrice != null && ours != null && (
+              {ours.wasPrice != null && ours.price != null && (
                 <div className="small muted">
-                  was <s>{formatMoney(product.wasPrice)}</s> · saving {formatMoney(product.wasPrice - ours)}
+                  was <s>{formatMoney(ours.wasPrice)}</s> · saving {formatMoney(ours.wasPrice - ours.price)}
                 </div>
               )}
             </div>
@@ -1171,12 +970,26 @@ function ResultCard({ result, onRecheck }: { result: LookupResult; onRecheck: ()
 
       <div className="result__body">
         <Verdict result={result} />
-        <PriceLadder result={result} />
+        <PriceLadder ours={ours} offers={priced} />
 
-        {(found.length > 0 || checking.length > 0) && (
+        {priced.length + listed.length + checking.length > 0 && (
           <div className="ctiles">
-            {found.map((row) => (
-              <CompetitorTile key={row.slug} row={row} ours={ours} ourLeadDays={product.leadDays ?? null} />
+            {priced.map((row) => (
+              <CompetitorTile key={row.slug} row={row} ours={ours} />
+            ))}
+            {listed.map(({ slug, name, hasLogo, offer }) => (
+              <article key={slug} className="ctile">
+                <header className="ctile__head">
+                  <CompetitorLabel slug={slug} displayName={name} hasLogo={hasLogo} className="ctile__name" />
+                  {offer.inStock === false && <span className="tag tag--oos">Out of stock</span>}
+                </header>
+                <div className="small muted">Listed, but we couldn't read a price from their page.</div>
+                {offer.url && (
+                  <a className="btn btn--sm ctile__link" href={offer.url} target="_blank" rel="noreferrer">
+                    View at {name} ↗
+                  </a>
+                )}
+              </article>
             ))}
             {checking.map((row) => (
               <article key={row.slug} className="ctile ctile--pending">
@@ -1193,28 +1006,16 @@ function ResultCard({ result, onRecheck }: { result: LookupResult; onRecheck: ()
 
         <div className="result__foot">
           <div className="result__elsewhere small">
-            {notSold.length > 0 && (
-              <span>
-                <span className="muted">Not sold at </span>
-                {notSold.map((row) => row.name).join(', ')}
+            {elsewhere.map(({ label, rows }) => (
+              <span key={label}>
+                <span className="muted">{label} </span>
+                {rows.map((row) => row.name).join(', ')}
               </span>
-            )}
-            {couldNot.length > 0 && (
-              <span>
-                <span className="muted">Couldn't check </span>
-                {couldNot.map((row) => row.name).join(', ')}
-              </span>
-            )}
-            {notChecked.length > 0 && (
-              <span>
-                <span className="muted">Not checked yet </span>
-                {notChecked.map((row) => row.name).join(', ')}
-              </span>
-            )}
+            ))}
           </div>
           {!result.running && (
             <div className="result__again">
-              <span className="xs muted">Checked {relativeTime(result.checkedAt)}</span>
+              {result.checkedAt && <span className="xs muted">Checked {relativeTime(result.checkedAt)}</span>}
               <button type="button" className="btn btn--sm" onClick={onRecheck}>
                 Check again
               </button>

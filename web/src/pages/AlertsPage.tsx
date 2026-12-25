@@ -3,39 +3,36 @@ import { api, ApiError, formatMoney, relativeTime, type AlertRow } from '../api'
 import { Alert, Card, EmptyState, TableSkeleton, useToast } from '../components/ui';
 import { CompetitorLabel } from '../components/CompetitorLogo';
 
-/** The three alert types (Spec §5.5), and how each is presented. */
+/** The three kinds of alert, and how each is presented. */
 const TYPE_COPY: Record<string, { label: string; badge: string; hint: string }> = {
   undercut: {
-    label: 'Undercut',
+    label: "They're cheaper",
     badge: 'badge--higher',
-    hint: 'A competitor is cheaper than us at one of our sites.',
+    hint: 'A competitor with it in stock charges less than one of our sites does.',
   },
   price_drop: {
     label: 'Price drop',
     badge: 'badge--warn',
-    hint: "A competitor cut their own price sharply — not necessarily below ours.",
+    hint: 'A competitor lowered their price by more than the figure set in Admin. It may still be above ours.',
   },
   listing_gone: {
-    label: 'Listing gone',
+    label: 'Out of stock or gone',
     badge: 'badge--neutral',
-    hint: 'A product we had matched is out of stock there, or the page has gone.',
+    hint: 'A competitor no longer has it in stock, or has taken its page down.',
   },
 };
 
 const STATE_COPY: Record<string, { label: string; empty: string }> = {
-  open: { label: 'open', empty: 'Nothing needs attention. New alerts appear as runs find them.' },
-  acknowledged: { label: 'acknowledged', empty: 'Nothing has been acknowledged yet.' },
-  resolved: { label: 'resolved', empty: 'Nothing has resolved yet — resolved means a competitor stopped undercutting you.' },
-  all: { label: 'total', empty: 'No alerts have ever been raised.' },
+  open: { label: 'open', empty: 'New ones appear when a check finds them.' },
+  acknowledged: { label: 'marked as seen', empty: 'None has been marked as seen yet.' },
+  resolved: { label: 'no longer true', empty: 'An alert moves here by itself once what it says stops being true.' },
+  all: { label: 'in all', empty: 'No check has raised one yet.' },
 };
 
 /**
- * Alerts (Spec §5.5). Three types, all raised by scrape runs rather than
- * entered by hand: an undercut (a competitor cheaper than us at one of our
- * sites), a price drop (a competitor cutting their own price sharply), and a
- * listing gone (a matched product out of stock or 404ing there). Undercut and
- * listing_gone resolve themselves when they stop being true; a price drop is a
- * point-in-time event, so it is acknowledged rather than resolved.
+ * Alerts. Three kinds, all raised by checks rather than entered by hand. Two of
+ * them close themselves when they stop being true; a price drop is something
+ * that happened, so it stays until somebody marks it as seen.
  */
 export function AlertsPage({ onQueueChange }: { onQueueChange: () => void }) {
   const toast = useToast();
@@ -70,9 +67,9 @@ export function AlertsPage({ onQueueChange }: { onQueueChange: () => void }) {
       await api.acknowledgeAlert(alertRow.id);
       setAlerts((current) => current.filter((row) => row.id !== alertRow.id));
       onQueueChange();
-      toast(`Acknowledged — ${alertRow.internal_sku}.`, 'ok');
+      toast(`Marked as seen: ${alertRow.internal_sku}.`, 'ok');
     } catch (err) {
-      toast(err instanceof ApiError ? err.message : 'Could not acknowledge that alert', 'error');
+      toast(err instanceof ApiError ? err.message : 'Could not mark that as seen', 'error');
     } finally {
       setBusyId(null);
     }
@@ -84,9 +81,9 @@ export function AlertsPage({ onQueueChange }: { onQueueChange: () => void }) {
       const result = await api.acknowledgeAllAlerts();
       await load();
       onQueueChange();
-      toast(`Acknowledged ${result.acknowledged} alert(s).`, 'ok');
+      toast(`Marked ${result.acknowledged.toLocaleString('en-GB')} as seen.`, 'ok');
     } catch (err) {
-      toast(err instanceof ApiError ? err.message : 'Could not acknowledge alerts', 'error');
+      toast(err instanceof ApiError ? err.message : 'Could not mark them as seen', 'error');
     } finally {
       setBulkBusy(false);
     }
@@ -97,12 +94,10 @@ export function AlertsPage({ onQueueChange }: { onQueueChange: () => void }) {
   return (
     <div className="page">
       <p className="page__intro">
-        Three things raise an alert: a competitor going <strong>cheaper than us</strong> at one of
-        our sites, a competitor <strong>cutting their own price</strong> sharply, and a product we
-        had matched <strong>going out of stock or disappearing</strong> from their site. The first
-        and last <strong>resolve automatically</strong> once they stop being true, so you never need
-        to chase whether an alert still stands. How big a gap is worth raising one is set under
-        Admin. Acknowledging just marks that you have seen it; it changes no price or match.
+        Each check raises an alert when a competitor is <strong>cheaper than us</strong>, when one{' '}
+        <strong>lowers their price</strong> sharply, and when one <strong>runs out of stock or takes the page down</strong>.
+        The first and last close by themselves once they stop being true. How big a gap or a drop has to be is set in Admin.
+        Marking one as seen only takes it off this list.
       </p>
 
       {error && <Alert tone="danger" title="Could not load alerts">{error}</Alert>}
@@ -118,20 +113,22 @@ export function AlertsPage({ onQueueChange }: { onQueueChange: () => void }) {
               onChange={(event) => setType(event.target.value)}
               aria-label="Alert type"
             >
-              <option value="all">All types</option>
-              <option value="undercut">Undercut</option>
-              <option value="price_drop">Price drop</option>
-              <option value="listing_gone">Listing gone</option>
+              <option value="all">Every kind</option>
+              {Object.entries(TYPE_COPY).map(([value, { label }]) => (
+                <option key={value} value={value}>
+                  {label}
+                </option>
+              ))}
             </select>
-            <select className="select" value={state} onChange={(event) => setState(event.target.value)}>
+            <select className="select" value={state} onChange={(event) => setState(event.target.value)} aria-label="Which alerts">
               <option value="open">Open</option>
-              <option value="acknowledged">Acknowledged</option>
-              <option value="resolved">Resolved</option>
-              <option value="all">All</option>
+              <option value="acknowledged">Marked as seen</option>
+              <option value="resolved">No longer true</option>
+              <option value="all">All of them</option>
             </select>
             {state === 'open' && alerts.length > 0 && (
               <button type="button" className="btn btn--sm" onClick={() => void acknowledgeAll()} disabled={bulkBusy}>
-                {bulkBusy ? 'Acknowledging…' : 'Acknowledge all'}
+                {bulkBusy ? 'Marking…' : 'Mark all as seen'}
               </button>
             )}
           </>
@@ -141,16 +138,16 @@ export function AlertsPage({ onQueueChange }: { onQueueChange: () => void }) {
         {loading ? (
           <TableSkeleton columns={4} />
         ) : alerts.length === 0 ? (
-          <EmptyState mark="✓" title={`No ${copy.label} alerts`} body={copy.empty} />
+          <EmptyState mark="✓" title={state === 'open' ? 'No open alerts' : 'No alerts here'} body={copy.empty} />
         ) : (
           <div className="table-wrap">
             <table className="table">
               <thead>
                 <tr>
                   <th>Product</th>
-                  <th>Type</th>
+                  <th>Alert</th>
                   <th>Competitor</th>
-                  <th className="num">Difference</th>
+                  <th className="num">By how much</th>
                   <th className="num">Raised</th>
                   <th />
                 </tr>
@@ -165,7 +162,7 @@ export function AlertsPage({ onQueueChange }: { onQueueChange: () => void }) {
                       <div className="cell-secondary mono">
                         {row.internal_sku}
                         {row.fascia_name ? ` · ${row.fascia_name}` : ''}
-                        {row.delisted_at ? ' · delisted' : ''}
+                        {row.delisted_at ? ' · no longer in our feed' : ''}
                       </div>
                       {row.type !== 'undercut' && (
                         <div className="cell-secondary xs">{row.message}</div>
@@ -201,11 +198,11 @@ export function AlertsPage({ onQueueChange }: { onQueueChange: () => void }) {
                           disabled={busyId === row.id}
                           onClick={() => void acknowledge(row)}
                         >
-                          {busyId === row.id ? 'Saving…' : 'Acknowledge'}
+                          {busyId === row.id ? 'Saving…' : 'Mark as seen'}
                         </button>
                       ) : (
                         <span className={`badge badge--${row.state === 'resolved' ? 'lower' : 'neutral'}`}>
-                          {row.state}
+                          {row.state === 'resolved' ? 'No longer true' : 'Seen'}
                         </span>
                       )}
                     </td>

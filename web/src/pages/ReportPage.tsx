@@ -11,14 +11,10 @@ import {
 import { Alert, Card, EmptyState, Stat, TableSkeleton, useToast } from '../components/ui';
 import { EvidenceStrip } from '../components/EvidenceStrip';
 import { CompetitorLabel } from '../components/CompetitorLogo';
+import { STANDING_WORDS } from '../standing';
 
 /**
- * What moved, and what it did to us.
- *
- * The comparison page answers "where do we stand"; this one answers "what
- * changed to put us there", which is the question someone acts on. A
- * competitor cutting their price and us raising ours produce the same gap and
- * call for opposite responses, so both sides are shown and labelled.
+ * Every price that changed, theirs and ours, and where each one leaves us.
  */
 const WINDOWS = [
   { days: 1, label: 'Last 24 hours' },
@@ -28,17 +24,9 @@ const WINDOWS = [
 ];
 
 /**
- * A price change, coloured by what it means for us rather than by its
- * direction.
- *
- * Everywhere else in this app green means we are in the better position and
- * red means we are not, so a competitor *cutting* their price has to read red
- * — it is the one that needs attention — and a competitor raising theirs
- * green. Colouring by direction instead would put the alarming change in the
- * reassuring colour, and contradict the summary tiles directly above it.
- *
- * One of our own changes is neither: moving our price is a margin decision,
- * not a win or a loss, so it stays neutral and the arrow carries the meaning.
+ * A price change. Everywhere in this app red is "they are cheaper" and green is
+ * "we are", so a competitor's price going down is red and going up is green.
+ * One of our own is neither, and the arrow alone says which way it went.
  */
 function Direction({ movement }: { movement: PriceMovement }) {
   if (movement.deltaAbs == null) return <span className="muted">—</span>;
@@ -52,10 +40,10 @@ function Direction({ movement }: { movement: PriceMovement }) {
       className={`badge ${tone}`}
       title={
         movement.side === 'ours'
-          ? 'Our own price change'
+          ? 'We changed our price'
           : cut
-            ? 'They got cheaper — worth a look'
-            : 'They got dearer — better for us'
+            ? 'They charge less than they did'
+            : 'They charge more than they did'
       }
     >
       {cut ? '▼' : '▲'} {formatMoney(Math.abs(movement.deltaAbs))}
@@ -109,11 +97,8 @@ export function ReportPage() {
   return (
     <div className="page">
       <p className="page__intro">
-        Every price that moved — <strong>theirs and ours</strong> — in the chosen period, and what it
-        did to where we stand. A competitor cutting their price and us raising ours leave the same
-        gap and call for opposite responses, so both are shown here and labelled. Prices are
-        compared against the site you pick, because the same product is a different price at each of
-        ours.
+        Every price that changed in the period you pick, <strong>theirs and ours</strong>, and where it leaves us at the
+        site you pick.
       </p>
 
       <EvidenceStrip fascia={fascia} />
@@ -134,13 +119,13 @@ export function ReportPage() {
           />
           <Stat label="They raised one" value={summary.competitorRises} tone="lower" icon="▲" />
           <Stat
-            label="Newly undercutting us"
+            label="Now cheaper than us"
             value={summary.newlyUndercut}
             tone={summary.newlyUndercut > 0 ? 'higher' : 'lower'}
             icon="⚠"
           />
           <Stat
-            label="No longer undercut"
+            label="No longer cheaper than us"
             value={summary.undercutResolved}
             tone="lower"
             icon="✓"
@@ -199,7 +184,7 @@ export function ReportPage() {
                 checked={undercutsOnly}
                 onChange={(event) => setUndercutsOnly(event.target.checked)}
               />
-              Only where they beat us
+              Only where they're cheaper
             </label>
             <a
               className="btn btn--sm"
@@ -221,7 +206,7 @@ export function ReportPage() {
             body={
               side === 'ours'
                 ? 'None of our prices changed in this period.'
-                : 'No competitor price changed in this period. If that seems unlikely, check the nightly job has been running — Admin will say when it last did.'
+                : 'No price changed between one check and the next in this period.'
             }
           />
         ) : (
@@ -278,10 +263,10 @@ export function ReportPage() {
                       ) : (
                         <span className={`badge badge--${movement.position}`}>
                           {movement.position === 'higher'
-                            ? 'they are cheaper'
+                            ? STANDING_WORDS.higher
                             : movement.position === 'lower'
-                              ? 'we are cheaper'
-                              : 'level'}
+                              ? STANDING_WORDS.lower
+                              : STANDING_WORDS.equal}
                         </span>
                       )}
                     </td>
@@ -297,11 +282,8 @@ export function ReportPage() {
       {report && (
         <p className="small muted">
           Built {relativeTime(report.generatedAt)} against{' '}
-          <strong>{report.fascia?.name ?? 'no site'}</strong>. Our own price changes appear only from
-          the point this history started being kept; competitor prices go back as far as we have
-          been scanning them. For one product's full history over time, open it on{' '}
-          <strong>Price comparison</strong> — the drawer there charts every competitor against our
-          price.
+          <strong>{report.fascia?.name ?? 'no site'}</strong>. For one product's prices over time, open it on{' '}
+          <strong>All products</strong>.
         </p>
       )}
     </div>

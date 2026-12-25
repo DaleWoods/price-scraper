@@ -107,6 +107,36 @@ describe('undercut alerts against a database', { skip: !DATABASE_URL && 'DATABAS
     assert.equal((await openAlerts()).length, 0);
   });
 
+  it('is not raised by a price nobody can buy at, and is closed when theirs sells out', async () => {
+    const { recordPriceObservation } = await import('../src/scraping/observations.ts');
+    const { rows } = await query<{ id: number }>(
+      `INSERT INTO product_matches (product_id, competitor_id, competitor_url, confidence, status)
+       VALUES ($1, $2, 'http://127.0.0.1:9/p', 100, 'confirmed') RETURNING id`,
+      [productId, competitorId],
+    );
+    const reads = (inStock: boolean | null) =>
+      recordPriceObservation(
+        { matchId: rows[0]!.id, productId, competitorId, internalSku: sku },
+        { price: 70, wasPrice: null, currency: 'GBP', promo: false, inStock, availabilityText: null },
+        { runId: null, sourceUrl: 'http://127.0.0.1:9/p', renderedWith: 'http' },
+      );
+    await reads(false);
+    assert.equal((await openAlerts()).length, 0);
+    await reads(null);
+    assert.equal((await openAlerts()).length, 1, 'a page that does not say is taken as buyable');
+    await reads(false);
+    assert.equal((await openAlerts()).length, 0);
+  });
+
+  it('is closed once we are out of stock ourselves: there is no price of ours to undercut', async () => {
+    await syncUndercutAlerts(productId, competitorId, 70);
+    assert.equal((await openAlerts()).length, 1);
+    await query('UPDATE fascia_prices SET in_stock = FALSE WHERE product_id = $1', [productId]);
+    await syncUndercutAlerts(productId, competitorId, 70);
+    assert.equal((await openAlerts()).length, 0);
+    await query('UPDATE fascia_prices SET in_stock = TRUE WHERE product_id = $1', [productId]);
+  });
+
   it('resolveAllOpenAlerts resolves everything open, mirroring "clear comparisons"', async () => {
     await syncUndercutAlerts(productId, competitorId, 50);
     assert.equal((await openAlerts()).length, 1);

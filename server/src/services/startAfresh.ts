@@ -36,8 +36,8 @@ export async function startAfresh(): Promise<StartAfreshResult> {
     const runs = await client.query(`DELETE FROM scrape_runs WHERE status <> 'running'`);
     const lists = await client.query('DELETE FROM lookup_batches');
     const products = await client.query(
-      `UPDATE products SET looked_up_at = NULL, compared_at = NULL
-       WHERE looked_up_at IS NOT NULL OR compared_at IS NOT NULL`,
+      `UPDATE products SET looked_up_at = NULL, compared_at = NULL, looked_for = '{}'
+       WHERE looked_up_at IS NOT NULL OR compared_at IS NOT NULL OR looked_for <> '{}'`,
     );
     return {
       pricesRemoved: prices.rowCount ?? 0,

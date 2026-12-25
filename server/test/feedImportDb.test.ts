@@ -81,6 +81,36 @@ describe('importFeed against a database', { skip: !DATABASE_URL && 'DATABASE_URL
     return rows.map((r) => r.internal_sku);
   }
 
+  it('refuses the feed of another of our sites, and changes nothing', async () => {
+    await importFeed(feed([row(skus[0]!, '100.0 GBP'), row(skus[1]!, '200.0 GBP')]), 'right.tsv', fasciaCode);
+    const other = fasciaCode === '439' ? 'https://www.goldsmiths.co.uk' : 'https://www.mappinandwebb.com';
+    const imports = async () => (await query<{ n: string }>('SELECT count(*) AS n FROM feed_imports')).rows[0]!.n;
+    const before = await imports();
+    await assert.rejects(
+      importFeed(
+        feed([row(skus[2]!, '300.0 GBP', { link: `${other}/p/1` }), row(skus[1]!, '400.0 GBP', { link: `${other}/p/2` })]),
+        'wrong.tsv',
+        fasciaCode,
+      ),
+      /This is the (Mappin & Webb|Goldsmiths) feed, not .+Nothing has been changed\./,
+    );
+    assert.deepEqual(await listedSkus(), [skus[0], skus[1]], 'their site keeps what it had');
+    assert.equal(await imports(), before);
+
+    // One stray address is no reason to refuse a site its own feed.
+    const own = fasciaCode === '439' ? 'https://www.mappinandwebb.com' : 'https://www.goldsmiths.co.uk';
+    await importFeed(
+      feed([
+        row(skus[0]!, '100.0 GBP', { link: `${other}/p/1` }),
+        row(skus[1]!, '200.0 GBP', { link: `${own}/p/2` }),
+        row(skus[2]!, '300.0 GBP', { link: `${own}/p/3` }),
+      ]),
+      'stray.tsv',
+      fasciaCode,
+    );
+    assert.deepEqual(await listedSkus(), [skus[0], skus[1], skus[2]]);
+  });
+
   it('imports every product in the file', async () => {
     const result = await importFeed(
       feed([row(skus[0]!, '100.0 GBP'), row(skus[1]!, '200.0 GBP'), row(skus[2]!, '300.0 GBP')]),
@@ -224,6 +254,20 @@ describe('importFeed against a database', { skip: !DATABASE_URL && 'DATABASE_URL
     assert.equal(shown!.product.inStock, false);
     assert.equal(shown!.product.price, 100);
 
+    // Out of stock everywhere, so not checked at competitors: but it is still
+    // in this site's feed, and All products says so rather than leaving it out.
+    assert.deepEqual(await listedSkus(), [skus[1]]);
+    const { getComparison } = await import('../src/services/comparison.ts');
+    const { rows, counts } = await getComparison({ fasciaCode, search: 'tst-9000000' });
+    assert.deepEqual(
+      rows.map((r) => [r.product.internal_sku, r.standing, r.product.our_price ?? r.product.our_out_of_stock_price]),
+      [
+        [skus[0], 'ours_out_of_stock', 100],
+        [skus[1], 'not_checked', 200],
+      ],
+    );
+    assert.equal(counts.ours_out_of_stock, 1);
+
     // Back in stock on the next feed: no longer out of stock.
     await importFeed(feed([row(skus[0]!, '100.0 GBP'), row(skus[1]!, '200.0 GBP')]), 'back.tsv', fasciaCode);
     assert.deepEqual(await held(), []);
@@ -328,6 +372,43 @@ describe('importFeed against a database', { skip: !DATABASE_URL && 'DATABASE_URL
       assert.equal(rows[0]!.prices, 1, 'and keep the price entered with it');
     } finally {
       await query('DELETE FROM products WHERE id = $1', [productId]);
+    }
+  });
+
+  /**
+   * Somebody looks a product up before the feeds are loaded, so it is stored
+   * with the price on our own page. The feed then says it is out of stock. Kept
+   * as "added by hand", its old price stood and it went on being compared.
+   */
+  it('takes over a product that was looked up before any feed mentioned it', async () => {
+    const lookedUp = 'tst-90000008';
+    await query('DELETE FROM products WHERE internal_sku = $1', [lookedUp]);
+    const { rows: created } = await query<{ id: number }>(
+      `INSERT INTO products (internal_sku, brand, product_name, source, looked_up_at)
+       VALUES ($1, 'TestBrand', 'Looked up', 'manual', now()) RETURNING id`,
+      [lookedUp],
+    );
+    const id = Number(created[0]!.id);
+    await query(`INSERT INTO fascia_prices (product_id, fascia_id, price) SELECT $1, id, 999 FROM fascias WHERE code = $2`, [
+      id,
+      fasciaCode,
+    ]);
+    const { getLookups } = await import('../src/services/lookup.ts');
+    const shown = async () => {
+      const [result] = await getLookups([id], null);
+      return [result!.product.price, result!.product.inStock];
+    };
+    try {
+      assert.deepEqual(await shown(), [999, true]);
+      await importFeed(feed([row(lookedUp, '950.0 GBP', { availability: 'out of stock' })]), 'now-out.tsv', fasciaCode);
+      assert.deepEqual(await shown(), [950, false]);
+      // And a later feed without it takes it off, like anything else.
+      const result = await importFeed(feed([row(skus[1]!, '250.0 GBP')]), 'gone.tsv', fasciaCode);
+      assert.equal(result.productsDelisted, 0, 'it was already off sale');
+      const { rows } = await query<{ delisted: boolean }>('SELECT delisted_at IS NOT NULL AS delisted FROM products WHERE id = $1', [id]);
+      assert.equal(rows[0]!.delisted, true);
+    } finally {
+      await query('DELETE FROM products WHERE id = $1', [id]);
     }
   });
 });

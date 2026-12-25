@@ -1,12 +1,14 @@
+import type { ReactNode } from 'react';
 import { Alert, Card } from '../components/ui';
+import { STANDING_HELP, STANDING_ORDER, STANDING_WORDS } from '../standing';
 
 /**
  * The user guide.
  *
- * Written for whoever is actually running price monitoring rather than for a
- * developer: what each page is for, what the numbers mean, and the handful of
- * things that will otherwise waste an afternoon. Kept in the app rather than in
- * a wiki so it ships with the behaviour it describes.
+ * Written for whoever is using the app rather than for a developer: what each
+ * page is for, what the words and colours mean, and the handful of things that
+ * will otherwise waste an afternoon. Kept in the app rather than in a wiki so
+ * it ships with the behaviour it describes.
  *
  * KEEP THIS UPDATED. Any change to how a page works, what a number means, or
  * what a file must contain belongs here in the same commit as the change.
@@ -24,18 +26,18 @@ function Section({
   id: string;
   title: string;
   subtitle?: string;
-  children: React.ReactNode;
+  children: ReactNode;
 }) {
   return (
     <div id={id} style={{ scrollMarginTop: 90 }}>
       <Card title={title} subtitle={subtitle}>
-        {children}
+        <div className="guide-text">{children}</div>
       </Card>
     </div>
   );
 }
 
-function Term({ label, children }: { label: string; children: React.ReactNode }) {
+function Term({ label, children }: { label: ReactNode; children: ReactNode }) {
   return (
     <div className="guide-term">
       <div className="guide-term__label">{label}</div>
@@ -46,11 +48,11 @@ function Term({ label, children }: { label: string; children: React.ReactNode })
 
 const CONTENTS = [
   ['what-it-does', 'What this app does'],
-  ['start-here', 'Start here'],
-  ['pages', 'The pages, one by one'],
-  ['prices', 'How prices work'],
-  ['matching', 'How matching works'],
-  ['runs', 'Reading a scrape run'],
+  ['start-here', 'Start here: Check prices'],
+  ['reading', 'Reading the table'],
+  ['pages', 'The other pages'],
+  ['matching', 'How it knows it is the same product'],
+  ['checks', 'What happens in a check'],
   ['gotchas', 'Things that will bite you'],
 ];
 
@@ -58,8 +60,7 @@ export function GuidePage() {
   return (
     <div className="page">
       <p className="page__intro">
-        How to run price monitoring: what each page is for, what the numbers mean, and the handful
-        of things worth knowing before they cost you an afternoon.
+        What each page is for, what the words and colours mean, and what to expect from a check.
       </p>
 
       <Card title="Contents">
@@ -72,694 +73,306 @@ export function GuidePage() {
         </ul>
       </Card>
 
-      <Section
-        id="what-it-does"
-        title="What this app does"
-        subtitle="And, just as usefully, what it does not"
-      >
+      <Section id="what-it-does" title="What this app does">
         <p>
-          It compares <strong>our</strong> price for a product against what competitors charge for
-          the same thing, and shows where we are undercut.
+          It puts our price for a product beside the price of <strong>exactly the same product</strong> at each
+          competitor: Beaverbrooks, Ernest Jones and Fraser Hart. Beside each price it shows whether it is a sale price,
+          whether it is in stock and how soon it is delivered, wherever the product page says so.
         </p>
         <p>
-          Our prices come from the <strong>Google Shopping feed</strong> each of our sites already
-          sends — the same prices customers see. Competitor prices are read from their public
-          product pages. Nothing here changes a price anywhere; it only reports.
+          Our prices come from the Google product feeds of Goldsmiths, Mappin &amp; Webb and Watches of Switzerland, so
+          they are the prices customers see. Competitors' prices are read from their public product pages.
         </p>
-        <p className="small muted" style={{ marginBottom: 0 }}>
-          It does not price-match, publish, or push anything back to SAP or Hybris.
+        <p>
+          It only reports. It never changes a price anywhere, and it doesn't say what to do about one.
         </p>
       </Section>
 
-      <Section id="start-here" title="Start here" subtitle="Check prices — three ways in">
-        <p>
-          Everything happens on <strong>Check prices</strong>. There are three boxes, for one
-          product, a list, or everything we sell.
-        </p>
+      <Section id="start-here" title="Start here: Check prices" subtitle="One product, a list, or everything we sell">
         <Term label="One product">
-          Paste a product's address from Goldsmiths, Mappin &amp; Webb or Watches of Switzerland, or type
-          its SKU, its manufacturer reference or its barcode, and press <strong>Check prices</strong>. The
-          app reads the product from our own website — name, brand, picture, price and reference — so there
-          is nothing else to type. It then looks for the <strong>exact same product</strong> at each
-          competitor and lists their price, whether that is cheaper or dearer than ours and by how much,
-          whether they have it in stock, and a <strong>View</strong> button that opens their page. About
-          fifteen seconds; prices appear as each competitor answers.
+          Paste its address from one of our three sites, or type its SKU, manufacturer's reference or barcode, and press{' '}
+          <strong>Check prices</strong>. The app finds it on our own website and then looks for the same product at each
+          competitor. Each answer appears as it arrives. That is quick where the competitor's page is already known, and
+          up to a couple of minutes where their pages have to be searched for it.
         </Term>
         <Term label="A list of products">
-          Choose a CSV or text file. It can be a plain list — one value per line — of SKUs, references or
-          barcodes in any mix, or a spreadsheet saved as CSV, in which case only the columns headed like an
-          identifier (SKU, ID, GTIN, EAN, barcode, MPN, reference) are read. Press{' '}
-          <strong>Check … products</strong>. The app first finds each one on our sites, then checks them
-          all at every competitor, and shows one row per product with a column per competitor: each price
-          is a link to their page, red where they are cheaper than us. <strong>Download CSV</strong> gives
-          the same table as a spreadsheet. Anything it could not find on our sites is listed separately —
-          usually a typo, or a barcode for a product we have not imported (our website does not show
-          barcodes, so those can only be found once a feed has brought them in). Up to 5,000 at a time;
-          a long list takes a while, and the page can be left and reopened from Recently checked.
+          Choose an Excel or CSV file of SKUs, references or barcodes, in any mix, one per row. If the file has headings,
+          only the columns headed SKU, ID, GTIN, EAN, barcode, MPN or reference are read; if it has none, the first
+          column is. It can hold up to 5,000, but 500 or fewer is much quicker.
+          <br />
+          <br />
+          The answer is one row per product, in the order of your file, with a column for each competitor. Click a tile
+          above the table to see only those products. <strong>Download Excel</strong> gives you the same table as a file to send on. You can leave
+          the page while it works: the list is under <strong>Recently checked</strong> when you come back.
+          <br />
+          <br />
+          Anything that couldn't be found on our sites is listed separately. It is usually a typing mistake, or a barcode
+          for a product the app doesn't hold yet. Our website doesn't show barcodes, so a barcode can only be found once
+          a feed has brought it in.
         </Term>
         <Term label="Everything we sell">
-          <strong>Collect today's feeds</strong> fetches the day's Google feed for each of our sites from
-          the FTP location and imports it — the products live on each site, with their prices. The
-          Goldsmiths feed is close to 400 MB, so this takes a few minutes; it carries on if you leave the
-          page. Pressing it twice does no harm: a file already imported is recognised and not even
-          downloaded again.{' '}
-          <strong>Check every product now</strong> then checks the whole range at every competitor. That
-          is the long one — hours the first time, while each competitor's product pages are read — and it
-          is what the nightly job does by itself once it is switched on, which is a setting in Render
-          rather than a button here (Admin → Nightly job says how). Leave this page open on a
-          computer that stays awake while it runs: on the free hosting plan the app goes to sleep when
-          nobody is using it (see <em>Things that will bite you</em>). If the app is restarted or goes
-          to sleep part-way, the check carries on by itself when it is back. Results are on{' '}
-          <strong>All products</strong>.
+          <strong>Collect today's feeds</strong> fetches the day's Google feed for each of our sites and loads it. The
+          Goldsmiths file is nearly 400 MB, so this takes a few minutes, and it carries on if you leave the page.
+          Pressing it twice does no harm: a file that is already loaded is not loaded again.
+          <br />
+          <br />
+          <strong>Check every product now</strong> then looks for all of it at every competitor. The first time takes
+          hours; <a href="#checks">What happens in a check</a> explains why. The results are on{' '}
+          <strong>All products</strong>, and fill in while it runs.
         </Term>
-        <p className="small muted" style={{ marginBottom: 0 }}>
-          A competitor shown as <em>Not sold there</em> (or a dash) was checked and does not list that exact
-          product. <em>Couldn't check</em> means their site turned the check away. Nothing is ever shown
-          because it merely looks similar.
-        </p>
       </Section>
 
-      <Section id="pages" title="The pages, one by one">
-        <Term label="Price comparison">
-          Our price against each competitor's most recent observed price. Pick which of our sites
-          you are comparing with using <strong>Our site</strong> — prices differ between them, so
-          every figure on the page follows that choice. <strong>They are cheaper</strong> is the
-          column that needs action. Click any row to open <strong>Competitor coverage</strong>: every
-          enabled competitor, not just the ones a price was found for. A priced row shows the price,
-          its URL and where it stands against ours; anything else shows a plain-English reason —
-          not listed, doesn't stock the brand, found but rejected, a candidate awaiting review, or
-          the last scan's error. If every enabled competitor comes back negative, a banner says so
-          plainly rather than leaving you to infer it from an empty table. Below that sits a{' '}
-          <strong>Price trend</strong> chart of how each competitor's price has moved, and the full
-          observation history.
-          <br />
-          <br />
-          Every "Seen" figure — on this table, in the drawer, and beside the headline{' '}
-          <strong>Best competitor</strong> price — is coloured by age: plain for a price observed in
-          the last 3 days, amber from 3 days, and bold red from 14 days. There is no scheduler yet, so
-          a price is only as current as the last run that touched it; the colour is what stops an
-          old figure from reading as today's. Hover it for the exact date.
-          <br />
-          <br />
-          Each row carries two actions. <strong>Scan</strong> runs that one product against every
-          enabled competitor there and then — the quickest way to check whether a product you know
-          a competitor stocks is actually being picked up. <strong>Delete</strong> removes the
-          product itself, along with our price for it and every competitor price and match recorded
-          against it.
-          <br />
-          <br />
-          There are three scales of clearing up. <strong>Remove</strong>, beside a competitor's price
-          in the row detail, drops that one competitor's price for that one product.{' '}
-          <strong>Clear comparisons</strong>, at the top of the page, throws away every recorded
-          competitor price and match while keeping the products.{' '}
-          <strong>Delete all products</strong> empties the catalogue entirely — the start-from-scratch
-          button. Your competitors and their settings survive all three, and so does the match going
-          with the price: leaving it behind would have the next run record the same stale figure
-          straight back. What is never thrown away: your products and your own prices, which come
-          from the feed rather than from scraping, and anything you have <em>rejected</em> in Match
-          review, so clearing a comparison never re-opens a candidate you have already turned down.
+      <Section
+        id="reading"
+        title="Reading the table"
+        subtitle="All products and a checked list use the same table, words and colours"
+      >
+        <h3>Our price</h3>
+        <Term label={<span className="tag tag--sale tag--sm">Our sale</span>}>
+          Our price is a sale price. The usual price is beside it, crossed out.
         </Term>
-        <Term label="Every competitor, side by side">
-          The comparison table has two layouts. <strong>Summary</strong> gives one row per product
-          measured against the <em>cheapest</em> competitor — the right headline, but it hides the
-          shape of things: one rival undercutting you by a pound reads exactly like five
-          undercutting you by two hundred. <strong>Every competitor</strong> puts a column per
-          retailer, so every price sits side by side.
-          <br />
-          <br />
-          Prices are coloured the same way throughout: <strong>red where they are cheaper than
-          us</strong>, green where they are dearer, plain where it is level. A dash means that
-          retailer has no price recorded for that product — which is not the same as a price of
-          nothing, so the cell is left empty rather than showing a zero. The percentage underneath
-          each price is how far our price sits from theirs.
-          <br />
-          <br />
-          <strong>Export CSV</strong> follows whichever layout you are in and carries a column per
-          competitor, so the file is the full side-by-side picture rather than just the cheapest.
-          <br />
-          <br />
-          The <strong>search box takes a SKU, a product name, a brand, a barcode or a manufacturer
-          reference</strong>. Barcodes and references are matched however they are written: a
-          reference with dots, dashes or spaces finds the same product as one without, and a barcode
-          typed without its leading zero still finds it. The barcode is usually the quickest way to
-          a single product, since it is the one identifier that does not change between us and a
-          competitor.
+        <Term label={<span className="tag tag--oos tag--sm">Out of stock</span>}>
+          This site has none to sell. The price is still shown, but nothing is compared with it.
         </Term>
-        <Term label="Based on — the line above every page">
-          The first thing anyone asks of a percentage is how much it is drawn from, so every
-          analytical page says so before the question comes. It gives the number of products
-          actually compared against the number we price, how many competitors are producing prices,
-          how old those prices typically are, and when the last scan finished.
-          <br />
-          <br />
-          This matters more than it looks. "63% of the range is beaten" means something very
-          different depending on whether it is 63% of everything we sell read last night, or 63% of
-          a tenth of it read a fortnight ago. The strip <strong>turns amber</strong> when coverage
-          is thin or the prices are getting old — which is exactly when you want to know before
-          quoting anything from the page.
+        <Term label="No price in our feed">{STANDING_HELP.no_price}</Term>
+        <Term label={<span className="lead">Next day</span>}>
+          How soon we deliver, as our product page puts it. It is read for products a competitor sells too, and for
+          anything you look up or put on a list.
         </Term>
-        <Term label="Cheaper elsewhere, but nobody can buy it">
-          Products where the only competitor beating us on price is <strong>out of stock</strong>.
-          For as long as that lasts there is no cheaper <em>buyable</em> alternative, which is an
-          argument for holding a price rather than following one down.
-          <br />
-          <br />
-          Deliberately narrow: if any competitor who <em>does</em> have stock already beats us, the
-          product is left out however many others are unavailable. A customer could still buy it
-          cheaper elsewhere, so nothing has moved in our favour and the window is imaginary.
+
+        <h3>A competitor's price</h3>
+        <Term label={<span className="price price--higher">£5,040.00 ↗</span>}>
+          Red: they charge less than we do. Click any price to open their page.
         </Term>
-        <Term label="Market position">
-          The strategic view. <strong>Price comparison</strong> and <strong>What moved</strong> are
-          per product — the right unit when someone is about to change a price. This one is for
-          deciding a range or going into a supplier conversation: not "this watch is £40 dearer" but
-          "we are above the market on three quarters of this brand, and it has been getting worse".
+        <Term label={<span className="price price--lower">£5,900.00 ↗</span>}>
+          Green: they charge more than we do. A price in plain black is the same as ours, or one of us is out of stock,
+          so there is nothing to compare.
+        </Term>
+        <Term label={<span className="gap gap--higher">−10.0%</span>}>
+          Their price against ours. This one is 10% below what we charge.
+        </Term>
+        <Term label={<span className="tag tag--sale tag--sm">Sale</span>}>
+          Their price is a sale price. What they charged before is beside it, crossed out, where their page shows it.
+        </Term>
+        <Term label={<span className="tag tag--oos tag--sm">Out of stock</span>}>
+          They list the product but have none to sell. The price is shown but doesn't count as cheaper or dearer.
+        </Term>
+        <Term label={<span className="lead lead--slower">4-6 weeks</span>}>
+          How soon they deliver, and whether that is slower or quicker than us. Ernest Jones is often blank: its delivery
+          date only appears in a full browser, and pages are normally read without one.
+        </Term>
+        <Term
+          label={
+            <span className="price-age price-age--ageing">
+              <span className="price-age__dot" aria-hidden />
+              Seen 4d ago
+            </span>
+          }
+        >
+          When their page was last read. It turns amber after 3 days and red after 14, because they may have changed the
+          price since.
+        </Term>
+        <Term label="Not sold here">
+          We looked for it properly, and nothing they list has the same barcode or manufacturer's reference.
+        </Term>
+        <Term label="Listed, no price read">
+          They list it, but the app couldn't read a price from their page. Click to open it and look.
+        </Term>
+        <Term label="Couldn't check">
+          Their site didn't answer or turned us away, so we can't say whether they sell it.
+        </Term>
+        <Term label="Not checked yet">Nothing has looked for it there yet.</Term>
+
+        <h3>Where we stand</h3>
+        <p className="small muted">
+          One line for each product. Our price is compared with the cheapest competitor that has it in stock.
+        </p>
+        {STANDING_ORDER.map((standing) => (
+          <Term key={standing} label={STANDING_WORDS[standing]}>
+            {STANDING_HELP[standing]}
+          </Term>
+        ))}
+      </Section>
+
+      <Section id="pages" title="The other pages">
+        <Term label="All products">
+          Everything one of our sites sells, beside every competitor's price. Choose the site first: Goldsmiths,
+          Mappin &amp; Webb and Watches of Switzerland can each charge a different price for the same product. Click a
+          tile to see only those products, or narrow it down by brand, category or a search for a name, SKU, reference or
+          barcode. <strong>Download Excel</strong> gives you everything your filters select, not only the rows on screen.
           <br />
           <br />
-          Everything is measured against the <strong>cheapest in-stock competitor</strong> for each
-          product, because that is the price a customer compares us to. An out-of-stock listing is
-          left out — an unbuyable price is not a competitive position. The breakdown comes by brand,
-          by category, and by competitor; the per-competitor view uses every product you both sell
-          rather than only the ones they win, so it answers "how does this retailer price against
-          us" rather than "where do they beat us".
-          <br />
-          <br />
-          <strong>Read the coverage figure before the percentages.</strong> They describe only the
-          products we can actually compare. A product nobody has priced is not a tie, and folding
-          those in would flatter every number on the page — so they are counted separately and the
-          page warns when they outnumber the compared ones.
-          <br />
-          <br />
-          <strong>Is the position real, or a promotion?</strong> is the panel to read before
-          trusting any of the figures above it. "We are cheaper" means something entirely
-          different depending on who is discounting: cheaper at full price against their full price
-          is a position you hold, while cheaper only because <em>we</em> are running a sale reverses
-          the week it ends. The same comparison is split four ways — neither side on promotion, us
-          only, them only, both — and the four add up to the headline rather than describing a
-          different set of products. A range that looks healthy but sits mostly under "we are on
-          promotion" is in a temporary position, not a good one.
-          <br />
-          <br />
-          <strong>New lines nothing has compared yet</strong> lists products live on the site with
-          no competitor price at all, newest first, and says which of three things is holding each
-          one up: nothing has looked for it, nothing exact has been found, or it is
-          matched and simply not scanned yet. Discovery runs now reach uncovered products before
-          ones already priced, so this list drains on its own — but a line that went live today and
-          matters commercially is visible immediately rather than hiding as a blank row among
-          thousands.
-          <br />
-          <br />
-          The weekly chart is drawn on a 0–100 scale rather than fitted to the data, so a high but
-          steady figure looks high and steady instead of dramatic. It is reconstructed from what we
-          observed each week, and our own price history only begins from when we started keeping it
-          — so the earliest weeks assume our current price applied then.
+          Click a product for its detail: each competitor's answer and the reason where there is no price, their prices
+          over time, and every price ever read. <strong>Remove</strong> takes away a competitor's price that is wrong,
+          and the next check looks for the product there again. <strong>Check now</strong> checks that one product
+          straight away.
         </Term>
         <Term label="What moved">
-          The morning page. <strong>Price comparison</strong> tells you where you stand;{' '}
-          <strong>What moved</strong> tells you what changed to put you there, which is usually the
-          more useful question. A competitor cutting their price and us raising ours leave exactly
-          the same gap and call for opposite responses, so both sides are listed and labelled —{' '}
-          <em>Us</em> or the competitor's name.
+          Every price that changed in the period you choose, theirs and ours, and where that leaves us. A cut by a
+          competitor is red and a rise is green, because of what it means for us. Our own changes are grey.
+        </Term>
+        <Term label="Market position">
+          The same comparison for a whole range at once: by brand, by category and by competitor. It also shows how much
+          of the picture is down to sale prices, how it has changed week by week, which products are only cheaper
+          somewhere that has none in stock, and which have no competitor price and why.
           <br />
           <br />
-          The colour follows <strong>what it means for us</strong>, not which way the price went. A
-          rival getting cheaper is red however pleased they are about it; a rival getting dearer is
-          green. Our own changes are grey, because moving our own price is a margin decision rather
-          than a win or a loss. The tiles along the top count everything in the period even when you
-          have filtered the list below, so the headline figures always describe the whole picture.
-          <br />
-          <br />
-          <strong>Export CSV</strong> gives you the same list as a file to send on. One caveat worth
-          knowing: our own price changes are only recorded from the point that history started being
-          kept, so the first few days will look light on our side. Competitor prices go back as far
-          as we have been scanning them. For one product's full history as a chart, open it on{' '}
-          <strong>Price comparison</strong>.
+          The weekly chart uses the prices recorded at the time. For weeks before the app began keeping our own past
+          prices, it uses today's.
         </Term>
         <Term label="Alerts">
-          Three things raise one, all of them automatically as runs find them — nothing here is
-          typed in by hand:
+          Raised by checks, in three kinds. <strong>They're cheaper</strong>: a competitor with the product in stock
+          charges less than one of our sites. <strong>Price drop</strong>: a competitor lowered their own price sharply,
+          whether or not it is now below ours. <strong>Out of stock or gone</strong>: a competitor ran out, or took the
+          page down.
           <br />
           <br />
-          <strong>Undercut</strong> — a confirmed competitor price has dropped below ours at one of
-          our sites. This one is per site, since we charge different prices at each.{' '}
-          <strong>Price drop</strong> — a competitor cut <em>their own</em> price sharply, measured
-          against what we last saw them charging. It does not necessarily mean they are cheaper than
-          us; it means something moved and may be worth a look.{' '}
-          <strong>Listing gone</strong> — a product we had matched is showing out of stock there, or
-          the page has gone entirely.
-          <br />
-          <br />
-          Undercut and Listing gone <strong>resolve themselves</strong> the moment they stop being
-          true, so you never need to check whether an old one still stands. A price drop is a
-          moment in time rather than an ongoing state, so it stays until acknowledged.{' '}
-          <strong>Acknowledging</strong> only marks that you have seen it; it touches no price or
-          match. The badge beside Alerts, under More, counts open alerts.
-          <br />
-          <br />
-          How big a difference is worth raising one is set under <strong>Admin → Alert
-          thresholds</strong>. An undercut has two figures, a percentage and an amount, and{' '}
-          <strong>both</strong> must be met — leave either at zero to ignore it. Both start at zero,
-          so out of the box every undercut alerts, which is noisy against a full catalogue: a penny
-          off a five-figure watch is not news.
+          The first and last close by themselves when they stop being true. A price drop stays until somebody marks it as
+          seen, which only takes it off the list. How big a difference has to be is set in{' '}
+          <strong>Admin → Alerts</strong>. For "They're cheaper" there are two figures, a percentage and an amount, and
+          both have to be met. They start at zero, so every difference raises one, even a penny.
         </Term>
-        <Term label="Flagged — the page changed">
-          A confirmed match stores the competitor's web address, and we go back to it every night.
-          Addresses get reused: a retailer can redirect an old one to a replacement model, or reuse
-          the same link for next season's version. If that happens we would carry on recording that
-          price against your product, and nothing would look wrong — a plausible price is
-          indistinguishable from a correct one.
-          <br />
-          <br />
-          So every time we read a page we check the <strong>barcode on it still matches the barcode
-          on our product</strong>. If it does not, no price is recorded and the match is flagged.
-          That page is set aside for good, and the next check of the product looks for the right
-          one.
-          <br />
-          <br />
-          A page that publishes no barcode at all is left alone — silence is not disagreement, and
-          plenty of pages carry no identifier.
-        </Term>
-        <Term label="Scrape runs">
-          Start a run and see what each one did. <em>Prices</em> re-checks products already matched;{' '}
-          <em>Discovery</em> looks for new matches; <em>Both</em> discovers first and then prices,
-          so a match found by a run is priced by that same run. Every target produces a row, so a
-          competitor changing their page layout shows up as an error rather than a silently wrong
-          price. Runs can be deleted individually or cleared in bulk — recorded prices are always
-          kept.
-          <br />
-          <br />
-          A run scans up to three competitors at once rather than one after another, so a run
-          against several competitors finishes in roughly the time of the slowest one rather than
-          the sum of all of them. Each competitor's own requests are still spaced out exactly as
-          before — this only overlaps waiting on <em>different</em> competitors, it does not scan
-          any one of them any less politely.
-          <br />
-          <br />
-          Most competitor pages publish their price in the page itself, so a scan reads them with a
-          plain web request and only starts a full browser for the pages that genuinely need one —
-          where the price is filled in by the site's own JavaScript after loading. That is most of
-          why a run is quicker now, and it is a large saving in what the app costs to run, since a
-          browser is by far the most expensive thing it does. Admin's{' '}
-          <strong>Test a product URL</strong> panel names which route a page took, so a competitor
-          that always needs the browser is visible rather than guessed at.
-          <br />
-          <br />
-          You do not need this page for day-to-day comparison. Everything in the latest Google feeds —
-          which is what is live and sellable on our sites, not the whole master catalogue — is
-          checked against every enabled competitor by the nightly job. This page is for checking
-          something <em>now</em>.
-          <br />
-          <br />
-          A run can be scoped three ways. Putting a <strong>SKU, barcode or manufacturer
-          reference</strong> in the single-product box — or pasting the product's own page URL on our
-          site into the box beside it — scopes the run to that one product, which is how you test
-          whether something you know a competitor lists gets picked up. A URL that isn't in the last
-          imported feed says so rather than guessing. <strong>Uploading a list</strong> scopes it to
-          exactly that batch instead. The file can be a plain list (one per line, or comma or tab
-          separated) of SKUs, barcodes or references in any mix, or a spreadsheet export with a
-          header row — in which case only the columns named like an identifier (id, SKU, GTIN, EAN,
-          barcode, MPN, reference) are read and titles and prices are ignored, so a Google feed file
-          can be uploaded as it is. Anything in the file that doesn't match a product we hold is
-          reported once the run starts rather than silently dropped, so a typo doesn't just quietly
-          vanish from the batch. The products must already be in the app — from a feed or added by
-          hand — because there is nothing to compare a competitor's price with until we hold ours.
-          <br />
-          <br />
-          A list of more than 50 products is handled like the nightly job: each competitor's
-          catalogue is read (as far as it has not been already) and the listed products are matched
-          against it by barcode. That is far quicker than looking for several thousand products one
-          at a time. A shorter list, or a single product, is looked for directly, so a quick check
-          gets a quick answer. All three
-          scoped modes look at their product(s) whether or not they already have candidates, so you
-          can re-check the same ones as often as you like. Only enabled competitors are ever scanned.
-          <br />
-          <br />
-          A scoped run — one product, one URL, or an uploaded list — searches each competitor's{' '}
-          <em>already-cached</em> list of URLs rather than re-reading their sitemap — some publish
-          tens of thousands of them, and walking the whole tree just to check a handful of SKUs
-          could take minutes and looked like the run had hung. The cache is normally close enough;
-          tick <strong>Re-harvest first</strong>, which appears once a run is scoped, only when a
-          competitor's listing is new enough that it might not be cached yet. A run against the
-          whole catalogue always re-reads every sitemap, which is what keeps the cache current the
-          rest of the time.
-          <br />
-          <br />
-          Discovery also does not chase a candidate that will not load. Opening a candidate page is
-          tried once, not retried against a competitor's full retry policy — a candidate is a guess,
-          and retrying an unproven guess three times over wastes minutes better spent on the next
-          one. A competitor that will not respond at all is given a fixed amount of time in total
-          before the run moves on to the next competitor, rather than being allowed to run
-          indefinitely.
-          <br />
-          <br />
-          <strong>Add a test product</strong>, at the top of the page, puts a single product in by
-          hand without waiting on a feed — give it a SKU, brand, name and ideally a barcode or
-          manufacturer reference, and it can scan straight away. Those two are what let it be matched
-          to a competitor's page with certainty; without either it cannot be matched at all, since
-          nothing is matched on its name. A product added this way survives feed imports that do not mention
-          it, unlike everything else, because it is a fixture rather than something the feed owns.
-          Delete it from Price comparison when you have finished with it.
+        <Term label="Check history">
+          Every check and what came of it, product by product. You can also start a check of part of the range here, for
+          one competitor or a few products, and add a product by hand to try something that is in none of our feeds. A
+          product added by hand stays until you delete it (open it on All products), or until a feed starts listing it.
         </Term>
         <Term label="Import feed">
-          Where products and prices come in. One Google feed per site.{' '}
-          <strong>The feed is the whole truth for that site</strong>: whatever is in the file is
-          what we hold, and anything missing from it stops being tracked. The one exception is a
-          product added by hand on Scrape runs, which is kept because no feed will ever mention it.
+          For loading a feed file by hand. <strong>Collect today's feeds</strong> on Check prices does the same without
+          anybody touching the file, which is safer: see the first warning below.
         </Term>
         <Term label="Admin">
-          Setup and housekeeping, all in one place. It holds what is actually in the database;{' '}
-          <strong>Competitors</strong>, the retailers we watch; their logos;{' '}
-          <strong>Can we read each competitor?</strong>, which says whether a site can be read at
-          all and by what route; and <strong>Test a product URL</strong>. Nothing here changes a
-          price or starts a run.
+          <strong>System status</strong> says what the app holds and when prices were last read.{' '}
+          <strong>Competitors</strong> switches each one on or off; only those switched on are checked or shown.{' '}
+          <strong>Nightly job</strong> collects the feeds and checks every product each night, once it has been switched
+          on in the hosting settings.
           <br />
           <br />
-          <strong>Competitor catalogues</strong> shows, for each competitor, how many product pages
-          they list, how many have been read so far, how many of those carry a barcode, and how many
-          of our products are matched there. Look here first when a price you expected is missing:
-          if <em>Read so far</em> is not yet complete, their catalogue simply has not been read that
-          far; if it is complete and the product is still unmatched, they do not list it — or list
-          it without a barcode or reference we can match, which is never guessed at.
+          If a price you expected is missing, look at <strong>Competitor ranges</strong>, which shows how much of each
+          competitor's range has been read so far, and <strong>How well each competitor can be read</strong>, which shows
+          what is going wrong and how often. <strong>Can we read each competitor?</strong> tries their live sites, and{' '}
+          <strong>Test one of their pages</strong> shows exactly what the app sees on a single page.
           <br />
           <br />
-          <strong>System status → Server memory</strong> says how much memory the server has, and
-          the cap the app puts on its own working memory so that it stays inside it. It should read
-          something like <em>512 MB — the app's working memory is capped at 275 MB</em>. If it says
-          the app <em>has not been told this limit</em>, the app can run out of memory part-way
-          through a long check and be restarted by the hosting platform — report that rather than
-          live with it.
-          <br />
-          <br />
-          <strong>Nightly job</strong> is the one to check first if anything looks out of date. It
-          collects the day's feeds and then scans competitors, in that order, so the catalogue is
-          current before any price is compared. The panel says plainly when it last ran — and warns
-          when that was over a day ago, because an unattended job that has quietly stopped is
-          otherwise invisible: the comparison carries on showing prices, they just stop being
-          today's. <em>Run it now</em> does the same work on demand without affecting the schedule.
-          <br />
-          <br />
-          <strong>Daily feeds</strong> collects the Google feeds straight from the location they are
-          already delivered to, so nobody has to upload them. Press <em>Collect feeds now</em> and it
-          takes the newest file for each site and imports it; running it twice costs nothing, because
-          a file already imported is recognised and skipped.
-          <br />
-          <br />
-          This matters for more than the saved upload. A feed that reaches us via somebody's desktop
-          has usually been opened in Excel on the way, and Excel quietly rewrites a long barcode as{' '}
-          <span className="mono">7.32E+11</span> — in our first Goldsmiths feed that destroyed 263 of
-          266 of them. A barcode is the strongest way to tell that a competitor's listing is the same
-          product as ours, far better than matching on the name, so losing it costs real accuracy.
-          Taken straight off the server the file is untouched, and the panel reports how many
-          products arrived carrying a usable barcode.
-          <br />
-          <br />
-          <strong>Can we read each competitor?</strong> is the one to start with. Every competitor
-          but one was set up <em>without internet access</em>, so nothing about them has ever been
-          confirmed against a real site — the check visits each one for real and says whether we are
-          allowed in, whether we can find their products, and whether we can read a price. It takes
-          about half a minute per competitor and shows the prices it read, so you can open a page
-          and compare. One warning: if <em>every</em> competitor comes back unreachable, that is
-          this app's own internet access rather than the retailers, and nothing should be concluded
-          about any of them until that is sorted.
-          <br />
-          <br />
-          Adding a competitor is a JSON file in the <span className="mono">competitors</span>{' '}
-          directory plus <em>Re-sync from config</em> — never a code change. Toggle one off to
-          exclude it from runs without losing its history. <em>Test a product URL</em> fetches a
-          single page and shows exactly what was extracted, which is the quickest way to tell a
-          layout change from a genuine absence; it stores nothing. If the site refuses that page, it
-          also says what refused us, names the protection product where it identifies itself, and
-          tells you what would actually get past it.
-        </Term>
-        <Term label="Scrape health">
-          One row per competitor: how much of what we asked them actually worked, what is failing,
-          and when each last produced a price. This is the page to open when you suspect a
-          competitor has quietly broken rather than simply having nothing to sell us.
-          <br />
-          <br />
-          <strong>Read the percentage carefully — it is not a share of your catalogue.</strong> Most
-          of our range is not carried by most competitors, so the great majority of targets are
-          never asked about at all. Those appear as <strong>Not stocked</strong> and are deliberately
-          left out of the percentage, which counts only pages we genuinely tried to read. A
-          competitor showing <strong>not scanned</strong> has had nothing attempted in the window,
-          which is a different thing from failing everything. A run declined by a competitor's{' '}
-          robots.txt is listed separately for the same reason: honouring their rules is the system
-          working, not a fault.
-          <br />
-          <br />
-          What deserves attention is a competitor that was working and stopped —{' '}
-          <em>Page layout changed</em> or <em>No price on the page</em> mean their site moved and our
-          configuration needs a look.
-          <br />
-          <br />
-          When a site refuses us, the table says <strong>which kind of refusal</strong>, because
-          they are not the same problem and three of them are cheap to fix.{' '}
-          <em>Rate limited</em> and <em>refused outright</em> are ours: we asked too fast, or we did
-          not look like anything they recognise. Slow that competitor down, or give the app a real
-          contact address, and they will very often serve us happily.{' '}
-          <em>Bot challenge</em> and <em>soft block</em> are a gate on what we are rather than how
-          we behave, and no amount of politeness clears them — those are a decision about whether
-          the source is reachable at all.{' '}
-          <em>Legally blocked</em> and <em>needs an account</em> are final. A <em>soft block</em> is
-          worth knowing about on its own: the site returns a perfectly normal page that simply is
-          not the product page, which otherwise looks exactly like a layout change and sends you
-          hunting for a selector that was never wrong.
-          <br />
-          <br />
-          If a paid <strong>unblocking service</strong> has been set up, a site that refuses us can
-          be read through it — but only where that could actually work. A rate limit is never
-          retried that way, because the fix is to slow down rather than to pay; nor is a legal block
-          or a login wall, because nothing gets past those. Only pages we have already confirmed as
-          the right product can use it, never the speculative candidates discovery opens, and each
-          run has a hard ceiling on how many paid requests it may make. With no service set up,
-          nothing here costs anything and every request goes out from the app itself.
+          <strong>Start afresh</strong> clears every competitor price, match, alert and check, and keeps our products and
+          our own prices.
         </Term>
       </Section>
 
-      <Section id="prices" title="How prices work" subtitle="Per site, and taken from the feed">
-        <Term label="A price belongs to a site, not to a product">
-          The same watch can be a different price at Goldsmiths and at Mappin &amp; Webb. Each site's
-          feed sets its own price, and every page that shows "our price" asks you which site you
-          mean. A product with no price at the selected site reads as awaiting a price rather than
-          quietly borrowing another site's.
-        </Term>
-        <Term label="Sale prices">
-          Where the feed carries a <span className="mono">sale_price</span> that is genuinely
-          cheaper <em>and</em> currently active, that becomes our price and the regular price is kept
-          as the struck-through "was". A sale scheduled for next month is not applied early, and a
-          "sale" that is not actually cheaper is ignored.
-        </Term>
-        <Term label="Prices are VAT inclusive">
-          Feed prices are gross, which is what a customer pays and what competitor sites display, so
-          the two are directly comparable.
-        </Term>
-        <Term label="Products with no visible price">
-          Rows marked <span className="mono">price_visible=FALSE</span> get no price recorded —
-          there is nothing for a customer to compare against.
-        </Term>
-        <Term label="Out-of-stock products">
-          A row whose <span className="mono">availability</span> is not an in-stock value — out of
-          stock, preorder, backorder — gets no price recorded either, the same as a hidden price:
-          only what is actually sellable is worth comparing. This is checked separately from{' '}
-          <span className="mono">price_visible</span>, since a feed can mark something visible and
-          out of stock at the same time. A product with no price anywhere is treated as
-          discontinued: it drops out of scans and the comparison, though its price history is kept,
-          and it comes straight back the moment a later feed lists it in stock again.
-        </Term>
-      </Section>
-
-      <Section id="matching" title="How matching works" subtitle="Exact matches only">
+      <Section id="matching" title="How it knows it is the same product" subtitle="Exact matches only">
         <p>
-          A competitor's page counts as our product only when it carries the{' '}
-          <strong>same barcode</strong>, or the <strong>same manufacturer reference</strong> on a
-          page that also names the brand. Nothing else is shown — not a similar name, not the same
-          model in another dial colour. A near-miss presented as a comparison is worse than none, so
-          there is nothing to review and no queue to work through.
+          A competitor's page counts only when it shows the <strong>same barcode</strong>, or the{' '}
+          <strong>same manufacturer's reference</strong> and names the brand. A similar name never counts, nor does the
+          same model with another dial. So a price you see is always for the same product, and a product can say{' '}
+          <em>Not sold here</em> when they do sell it but show neither its barcode nor its reference.
         </p>
         <p>
-          References are compared on their letters and digits, and without a brand's one- or
-          two-letter prefix: Goldsmiths writes the Omega reference 210.30.42.20.04.001 as{' '}
-          <span className="mono">O21030422004001</span>, Berry's as{' '}
-          <span className="mono">21030422004001</span>, and both are the same watch.
+          References are compared by their letters and digits, however they are written. Omega's{' '}
+          <span className="mono">210.30.42.20.04.001</span> is <span className="mono">O21030422004001</span> on
+          Goldsmiths, and the two are the same watch.
         </p>
         <p>
-          Our own website shows the reference but not the barcode; Ernest Jones and H.Samuel show
-          the barcode but not the reference. So once a product has been matched by reference at a
-          retailer that shows both, its barcode is taken from there and used to look at Ernest Jones
-          and H.Samuel too.
-        </p>
-        <p className="small muted" style={{ marginBottom: 0 }}>
-          Each competitor's product pages are also read and remembered over time — their
-          catalogue — so a product checked later is often matched straight from what is held, with
-          no further request to the competitor.
+          Every time a page is read again, its barcode is checked against ours. If the page has become a different
+          product, no price is recorded, the page is set aside, and the next check looks for the right one.
         </p>
       </Section>
 
-      <Section id="runs" title="Reading a scrape run">
-        <Term label="OK">
-          The competitor was searched or a price page was fetched, and nothing went wrong. For a
-          price target that means a price was recorded. For discovery it can also mean a listing
-          was found, opened and <em>rejected</em> — brand not identified, a different EAN published,
-          or too little in common with our record. Read the <strong>Detail</strong> column: it
-          names the candidate URL tried and exactly why it did not stick, rather than leaving a
-          rejected candidate looking identical to nothing having been found at all.
+      <Section id="checks" title="What happens in a check" subtitle="And why the first one takes hours">
+        <p>A check of every product works through each competitor in the same order:</p>
+        <ol className="guide-steps">
+          <li>
+            It reads today's price for everything already found there. This comes first, so prices are up to date even if
+            the rest is cut short.
+          </li>
+          <li>
+            It reads the pages in their range that it hasn't read yet, then reads again one in seven of the others, so
+            every page is read about once a week.
+          </li>
+          <li>It compares what it has read with everything we sell, by barcode and reference.</li>
+        </ol>
+        <p>
+          A list is checked in the same order, but only the pages that could hold the products on it are read. Pages
+          already read are kept, so a second list from the same brands is much quicker than the first.
+        </p>
+        <p>
+          Beaverbrooks lists about 7,800 pages, Ernest Jones about 7,100 and Fraser Hart about 4,300 (December 2026). Each
+          competitor's pages are read one at a time, with a pause of at least a second after each, so that we are not a
+          burden on their site. That makes the first check four to five hours. Later ones are much shorter, because
+          most of each range has already been read.
+        </p>
+        <p className="small muted">
+          Four to five hours is what we expect from a test on 25 December 2026, on a server with the same limits as the
+          live one: about 90 pages a minute across the three competitors. The live app hadn't finished a full check at
+          that point.
+        </p>
+        <Term label="If it runs long">
+          Reading a competitor's range stops after five hours and carries on in the next check.
         </Term>
-        <Term label="Skipped">
-          Nothing was even tried. Either the competitor does not stock the brand, or no candidate
-          URL in their sitemap resembled the product closely enough to be worth opening. Most of
-          our range is not carried by most competitors, so this is the normal majority. During a
-          full run it also counts catalogue pages that turned out not to be a product, or that have
-          gone.
+        <Term label="If the app restarts">
+          The check carries on by itself about a minute after the app is back, without reading again what it had just
+          read. It gives up if it was cut off more than a day ago, or a dozen times in a day. Press{' '}
+          <strong>Check every product now</strong> again if so. A check you limited yourself on Check history is not
+          carried on.
         </Term>
-        <Term label="Catalogue: read … page(s)">
-          One line per competitor on a full run, saying how many of their product pages were read
-          this time, how many were products, and how many are still to read on a later run. The
-          first full run against a new competitor is the long one — every page they list, a page
-          every couple of seconds — and it stops after five hours and carries on the next night.
-          If a competitor refuses five pages in a row the reading stops for that run and the line
-          says so, rather than pressing on.
+        <Term label="If a competitor turns us away">
+          After five refusals in a row the app asks them for nothing more until the next check. What it hadn't got to
+          says <em>Couldn't check</em> or <em>Not checked yet</em>, never <em>Not sold here</em>.
         </Term>
-        <Term label="Matched from the stored catalogue">
-          How many of our products were matched against what has been read — by barcode or
-          reference, and by title — and how many of those were priced there and then without
-          another request to the competitor.
-        </Term>
-        <Term label="Blocked by robots.txt">
-          The competitor's rules do not permit that page. We honour that rather than working around
-          it.
-        </Term>
-        <Term label="Listing 404s">
-          A page we previously matched has gone. Usually the product was discontinued; occasionally
-          the URL moved and the match needs re-making.
-        </Term>
-        <Term label="Layout changed / no price found">
-          The page loaded but we could not read a price from it. This is the one that needs
-          attention — use <em>Test a product URL</em> on the Admin page to see what came back.
+        <Term label="Worked, Went wrong, Not tried">
+          How Check history counts what it did: each page of theirs it read, and each product of ours it looked for by
+          itself. <strong>Worked</strong> means nothing went wrong, which includes finding that they don't sell it.{' '}
+          <strong>Went wrong</strong> comes with the reason. <strong>Not tried</strong> means there was no page of theirs
+          to try, or they were turning us away.
         </Term>
       </Section>
 
       <Section id="gotchas" title="Things that will bite you">
-        <Alert tone="warn" title="Never open a feed in Excel before uploading it">
-          Excel rewrites long numbers as scientific notation — a barcode becomes{' '}
-          <span className="mono">7.32E+11</span> and is destroyed. In the first feed we received,
-          263 of 266 barcodes were ruined this way. Barcodes are the strongest matching signal we
-          have, so this single habit costs more accuracy than anything else. Export the file and
-          upload it untouched.
+        <Alert tone="warn" title="Never open a feed in Excel before loading it">
+          Excel rewrites long numbers: a barcode becomes <span className="mono">7.32E+11</span> and is destroyed. In the
+          first Goldsmiths feed we received, 263 of 266 barcodes were ruined this way. A product without its barcode can
+          only be matched by its reference, so some prices are never found. Collect the feeds with the button on Check
+          prices, or upload the file exactly as it was exported.
         </Alert>
-        <Alert tone="info" title="A feed replaces everything for its site">
-          Importing a feed with five products means that site now sells exactly those five. Anything
-          missing from the file stops being scanned and disappears from the comparison. This is
-          deliberate — it is how the app follows your latest file — but it does mean a partial
-          export looks like a catalogue collapse. Recorded price history is never deleted, and a
-          product returning in a later feed comes straight back.
-        </Alert>
-        <Alert tone="info" title="A scan only looks at enabled competitors">
-          A single-product scan that finds nothing usually means the retailer you had in mind is
-          switched off, not that they do not list the product. Enable them on Admin → Competitors
-          first. A competitor configured as not stocking that brand is skipped too, and says so in
-          the run detail.
-        </Alert>
-        <Alert tone="warn" title="'OK' in a run does not always mean a match was made">
-          The status only says nothing went wrong technically — the competitor's page loaded, or
-          their listing was opened and read. It does not promise a price was recorded. A test scan
-          that finds a plausible page but rejects it (wrong or missing brand, a different EAN, too
-          little in common with our record) still reports "ok", with the reason spelled out in the
-          run's Detail column. If a product you know is stocked shows nothing on Price comparison,
-          check that Detail column before assuming the scan failed.
-        </Alert>
-        <Alert tone="info" title="The first full run against a competitor takes hours — that is the catalogue being read">
-          A competitor lists somewhere between four and eight thousand product pages — in December
-          2026, Beaverbrooks about 7,800, Ernest Jones about 7,100 and Fraser Hart about 4,300. Each
-          competitor's pages are read one at a time, with a pause of at least a second after every
-          page, so the first complete read of all three should take four to five hours with the three
-          running side by side. It only happens once: after that a night's work is the matched
-          products (for today's price), any pages new to their sitemap, and a seventh of the rest.
-          Watch progress under Admin → Competitor catalogues rather than waiting on the run.
+        <Alert tone="warn" title="A feed replaces everything for its site">
+          Load a feed with five products in it and that site sells exactly those five. Everything else stops being
+          checked and leaves All products. Nothing is lost: a product that comes back in a later feed comes back with its
+          price history. A product the feed lists as out of stock stays on All products, marked as out of stock.
           <br />
           <br />
-          That figure comes from a test server held to the free hosting plan's limits (512 MB of
-          memory, a tenth of a processor) on 25 December 2026, reading saved copies of real product
-          pages: about 90 pages a minute across the three. The same test before the changes made
-          that week managed under 7 a minute — two days of reading rather than an evening — with the
-          app unable to answer anything for up to 14 seconds at a time. What limits it now is the
-          pause left between requests to each competitor, not the server. The live app has not yet
-          completed a full read, so treat four to five hours as the expectation, not a promise.
+          A feed loaded against the wrong site is refused, and nothing changes. The app can tell from the feed's own
+          links whose it is.
         </Alert>
         <Alert tone="warn" title="On the free hosting plan the app goes to sleep when nobody is using it">
-          Render's free plan stops the app after 15 minutes without anybody using it, and starts it
-          again — which takes about a minute — the next time somebody opens it. A check that is
-          running when it stops is cut off. It carries on by itself about a minute after the app is
-          back, from what it had already read; you do not need to press anything. (It gives up if it
-          was cut off more than a day ago, or has been cut off a dozen times in a day — press{' '}
-          <strong>Check every product now</strong> again then. A check you limited yourself on Scrape
-          runs is not picked up.)
+          It stops after 15 minutes without anybody using it, and takes about a minute to start again when somebody opens
+          it. Nothing happens in between, so for a check that takes hours, leave Check prices or All products open on a
+          computer that stays awake. A phone or laptop that goes to sleep doesn't count.
           <br />
           <br />
-          But nothing at all happens while the app is asleep. So for a check that takes hours, leave
-          Check prices or All products open in a browser on a computer that stays awake. The page
-          asks for progress every few seconds, and that counts as the app being used. A phone or
-          laptop that goes to sleep stops asking. The nightly job is caught by the same thing:
-          nobody is using the app at three in the morning, so on the free plan it only runs if the
-          app happens to be awake then, or is opened within four hours
-          afterwards. A paid plan does not sleep.
+          The nightly job has the same problem. It is due at 3 in the morning, when nobody is using the app, so on the
+          free plan it only runs if somebody opens the app before 7. A paid plan doesn't sleep.
         </Alert>
-        <Alert tone="info" title="A retailer's own stock number is not a mismatch">
-          Ernest Jones and H.Samuel publish their own stock number where the manufacturer's
-          reference would normally go. It will never equal ours, and that means nothing — those
-          products match on the barcode instead. Only a page showing a <em>different barcode</em>{' '}
-          from ours is flagged as the wrong product.
+        <Alert tone="info" title="“Cannot reach the API” usually means the app is starting up">
+          Wait a minute and reload the page. The app also restarts when it is updated, and if it uses more memory than
+          the hosting plan allows, as happened on 17 November 2026. <strong>Admin → System status → Server memory</strong>{' '}
+          should say something like “512 MB — the app's working memory is capped at 275 MB”. If it says the app hasn't been
+          told its limit, report it.
         </Alert>
-        <Alert tone="warn" title="Competitors block their own search pages">
-          Every competitor we have checked disallows their site search in robots.txt. Finding their
-          listings therefore relies on the sitemaps they publish for crawlers. If a competitor
-          neither allows search nor publishes a usable sitemap, we cannot read their prices, and the
-          right answer is to drop that source rather than work around the block.
+        <Alert tone="info" title="A competitor's own search pages are off limits">
+          All of them ask for their search not to be used by software, and the app respects that. It finds products from
+          the lists of pages they publish for search engines instead. Those lists are read again once a week, so
+          something a competitor added yesterday may not be found until the next check of every product.
         </Alert>
-        <Alert tone="info" title="Access detail looks alarming the first time, and mostly is not">
-          Expanding a row shows what the site's robots.txt actually permits.{' '}
-          <strong>Their search showing as disallowed is the expected result</strong>, not a failure
-          — retailers close their own search because it is expensive to serve and worthless to
-          index, and it is precisely why we read the sitemaps they publish for crawlers instead.
-          What matters is the line above it: whether <strong>product pages</strong> are allowed, and
-          whether their sitemap yields URLs. A handful of unusable sources still leaves plenty to
-          compare against — the question is whether enough competitors work, not whether all of
-          them do.
+        <Alert tone="info" title="Ernest Jones shows two numbers, and only one is the manufacturer's">
+          Its pages carry its own stock number as well as the manufacturer's reference. A stock number that is different
+          from our reference means nothing. Only a different <em>barcode</em> means a different product.
         </Alert>
-        <Alert tone="info" title="Unreachable can mean where the app is running, not the retailer">
-          Both checks report what <em>this deployment</em> can reach. Some retailers refuse traffic
-          from data centres, so a site that is fine in a browser on your desk can read as{' '}
-          <span className="mono">HTTP 403</span> or a timeout from the server. That is a hosting
-          question rather than a verdict on the retailer, and it is worth re-checking before writing
-          a source off.
+        <Alert tone="info" title="A site that refuses us may be refusing where the app is, not what it does">
+          Some retailers turn away anything that comes from a data centre, so a site can open perfectly well on your
+          computer and still refuse the app. Try <strong>Admin → Can we read each competitor?</strong> before deciding
+          that a competitor can't be read. If it says every one of them can't be reached, the problem is the app's own
+          connection.
         </Alert>
-        <Alert tone="warn" title="'Cannot reach the API' can mean the server is waking up or mid-restart">
-          On the free hosting plan the app is asleep until somebody opens it, and takes about a
-          minute to wake. The platform also restarts the app if it stops answering its health check
-          for long enough, or uses more memory than it is allowed — which is what happened on
-          17 November 2026, when every competitor was read at once. Either way a page load can get a
-          plain "server unavailable" response instead of real data, which shows here as a short,
-          clear error rather than anything from the failed page itself. Waiting a minute and
-          reloading is usually all that is needed; if it persists, that is worth reporting, not
-          something to work around.
-        </Alert>
-        <Alert tone="info" title="The price trend chart has one real line and one reference line">
-          Competitor prices accumulate a genuine history — every observation is kept, so the chart's
-          competitor lines are real. Our own price does not: each feed import overwrites it, so there
-          is only ever a current figure, never a past one. The dashed line is that current price
-          shown for comparison, not a claim about what it used to be.
-        </Alert>
-        <Alert tone="info" title="An alert is per site, like everything else about price">
-          The same competitor can undercut Goldsmiths without undercutting Mappin &amp; Webb, since
-          each of our sites charges its own price. An alert always names which site it is about, and
-          resolves for that site alone — the same competitor's price can still be open against one
-          site while resolved against another.
-        </Alert>
-        <Alert tone="warn" title="A red 'Seen' age means re-check before you act on it">
-          Nothing re-scrapes a competitor automatically — a price stays exactly as recorded until a
-          run touches that product again. A figure 14+ days old (shown bold red) may no longer be
-          what the competitor actually charges; re-run <strong>Scan</strong> on that product before
-          treating an old "they are cheaper" figure, or an alert built from one, as still true.
-        </Alert>
-        <p className="small muted" style={{ marginBottom: 0 }}>
+        <p className="small muted">
           Guide last updated {GUIDE_UPDATED}.
         </p>
       </Section>

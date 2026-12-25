@@ -1,64 +1,9 @@
 import { createContext, useCallback, useContext, useMemo, useState, type ReactNode } from 'react';
-import { formatDateTime, relativeTime, type PricePosition } from '../api';
-
-/* ---------- Price-position badge ----------------------------------------
-   One visual language for price position, used in every table and panel:
-   lower = we undercut them (good), higher = they undercut us (needs action).
-   ------------------------------------------------------------------------ */
-
-const POSITION_COPY: Record<PricePosition, string> = {
-  lower: 'We are cheaper',
-  equal: 'Level',
-  higher: 'They are cheaper',
-};
-
-/** A glyph as well as a colour — position never depends on hue alone. */
-const POSITION_GLYPH: Record<PricePosition, string> = {
-  lower: '▼',
-  equal: '=',
-  higher: '▲',
-};
-
-export function PositionBadge({
-  position,
-  compact = false,
-  reason = 'no-competitor-price',
-}: {
-  position: PricePosition | null;
-  compact?: boolean;
-  /** Why there is no position — two very different causes that must read differently. */
-  reason?: 'no-competitor-price' | 'awaiting-our-price';
-}) {
-  if (!position) {
-    return reason === 'awaiting-our-price' ? (
-      <span className="badge badge--warn" title="Imported, but no price of ours has been loaded yet">
-        <span className="badge__glyph" aria-hidden>
-          ⏳
-        </span>
-        No price yet
-      </span>
-    ) : (
-      <span className="badge badge--neutral" title="No competitor price recorded yet">
-        Not matched
-      </span>
-    );
-  }
-
-  return (
-    <span className={`badge badge--${position}`} title={POSITION_COPY[position]}>
-      <span className="badge__glyph" aria-hidden>
-        {POSITION_GLYPH[position]}
-      </span>
-      {compact ? position : POSITION_COPY[position]}
-    </span>
-  );
-}
+import { formatDateTime, relativeTime } from '../api';
 
 /* ---------- Price age -----------------------------------------------------
-   There is no scheduler yet (Spec Phase 0) — a competitor's price is only as
-   fresh as the last manual run, so it can sit untouched for weeks. A "they
-   are cheaper" figure is only trustworthy if its age is visible alongside it,
-   not just its value.
+   A competitor's price is only as fresh as the last time their page was read,
+   and they may have changed it since. So its age is shown wherever it is.
    ------------------------------------------------------------------------ */
 
 /** A price younger than this reads as current — no colouring needed. */
@@ -74,49 +19,17 @@ function priceAgeTone(observedAt: string): 'fresh' | 'ageing' | 'stale' {
 }
 
 /** How long ago a competitor price was actually observed, coloured by age. */
-export function PriceAge({ observedAt }: { observedAt: string | null }) {
+export function PriceAge({ observedAt, label }: { observedAt: string | null; label?: string }) {
   if (!observedAt) return <span className="muted">never</span>;
   const tone = priceAgeTone(observedAt);
   return (
     <span
       className={`price-age price-age--${tone}`}
-      title={`Observed ${formatDateTime(observedAt)}${tone === 'stale' ? ' — this price may no longer be current' : ''}`}
+      title={`Read ${formatDateTime(observedAt)}${tone === 'stale' ? ' — they may have changed it since' : ''}`}
     >
       {tone !== 'fresh' && <span className="price-age__dot" aria-hidden />}
-      {relativeTime(observedAt)}
+      {label ? `${label} ${relativeTime(observedAt)}` : relativeTime(observedAt)}
     </span>
-  );
-}
-
-/**
- * A stable colour per brand so the eye can group rows without reading them.
- * Derived from the name rather than assigned by position, so filtering the table
- * never repaints a brand.
- */
-const BRAND_HUES = [265, 200, 158, 32, 340, 12, 190, 95];
-
-export function BrandChip({ brand }: { brand: string }) {
-  let hash = 0;
-  for (let i = 0; i < brand.length; i += 1) hash = (hash * 31 + brand.charCodeAt(i)) >>> 0;
-  const hue = BRAND_HUES[hash % BRAND_HUES.length] ?? 265;
-
-  return (
-    <span className="brand-chip">
-      <span className="brand-chip__dot" style={{ background: `hsl(${hue} 62% 52%)` }} aria-hidden />
-      {brand}
-    </span>
-  );
-}
-
-export function ConfidenceMeter({ value }: { value: number }) {
-  const tone = value >= 85 ? 'high' : value >= 55 ? 'mid' : 'low';
-  return (
-    <div className="confidence" title={`Match confidence ${value}/100`}>
-      <div className="confidence__track">
-        <div className={`confidence__fill confidence__fill--${tone}`} style={{ width: `${value}%` }} />
-      </div>
-      <span className="confidence__value">{value}</span>
-    </div>
   );
 }
 

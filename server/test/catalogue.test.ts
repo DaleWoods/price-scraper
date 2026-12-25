@@ -286,11 +286,21 @@ describe('competitor catalogue', { skip: !DATABASE_URL && 'DATABASE_URL not set'
       '220-13-41.21', // a reference punctuated differently to ours ("2201341.21")
       'no-such-thing-123',
     ]);
-    assert.deepEqual(
-      [...result.productIds].sort(),
-      [productIds.get('gtin'), productIds.get('unlisted'), productIds.get('mpn')].sort(),
-    );
+    // In the order asked for, so an answer can be read against the list.
+    assert.deepEqual(result.productIds, [productIds.get('gtin'), productIds.get('unlisted'), productIds.get('mpn')]);
     assert.deepEqual(result.unresolved, ['no-such-thing-123']);
+  });
+
+  it('takes a number for our SKU before anybody\'s barcode or reference', async () => {
+    const { resolveProducts } = await import('../src/services/productLookup.ts');
+    // The later product's SKU is the earlier one's reference.
+    await query(`UPDATE products SET mpn = $2 WHERE id = $1`, [productIds.get('gtin'), `${SKU_PREFIX}prefix`]);
+    try {
+      const { productIds: found } = await resolveProducts([`${SKU_PREFIX}prefix`]);
+      assert.deepEqual(found, [productIds.get('prefix'), productIds.get('gtin')]);
+    } finally {
+      await query(`UPDATE products SET mpn = NULL WHERE id = $1`, [productIds.get('gtin')]);
+    }
   });
 
   it('reads catalogues for a long uploaded list rather than searching product by product', async () => {

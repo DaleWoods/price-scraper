@@ -1,5 +1,5 @@
 import { query } from '../db/pool.js';
-import type { ComparisonBasis, ComparisonRow, PricePosition, Product } from '../domain/types.js';
+import type { ComparisonBasis, ComparisonRow, PricePosition, Product, RowCompetitorPrice, Standing } from '../domain/types.js';
 
 /** Treat sub-penny differences as level rather than a spurious "higher". */
 const EQUALITY_EPSILON = 0.005;
@@ -44,92 +44,131 @@ export function priceDelta(
   return { deltaAbs, deltaPct };
 }
 
+/** The order products are listed in, and every state there is. */
+export const STANDINGS: Standing[] = [
+  'higher',
+  'equal',
+  'lower',
+  'unavailable',
+  'listed',
+  'ours_out_of_stock',
+  'no_price',
+  'not_sold',
+  'not_checked',
+];
+
+/**
+ * Where one product stands, from what is known of it.
+ *
+ * The same rule as the SQL in selectProducts below, which settles it for a
+ * whole range at once; allProducts.test.ts holds the two to the same answers.
+ */
+export function standingOf(row: {
+  /** Our live price: null when there is none, or when we are out of stock. */
+  ourPrice: number | null;
+  /** False when our own site lists it as out of stock. */
+  ourInStock: boolean | null;
+  /** The cheapest competitor price that can be bought today. */
+  cheapest: number | null;
+  /** At least one competitor has a price for it, in stock or not. */
+  priced: boolean;
+  /** At least one competitor lists it. */
+  listed: boolean;
+  /** It has been looked for at every competitor. */
+  lookedForEverywhere: boolean;
+}): Standing {
+  if (row.ourPrice == null) return row.ourInStock === false ? 'ours_out_of_stock' : 'no_price';
+  if (row.cheapest != null) return classifyPosition(row.ourPrice, row.cheapest);
+  if (row.priced) return 'unavailable';
+  if (row.listed) return 'listed';
+  return row.lookedForEverywhere ? 'not_sold' : 'not_checked';
+}
+
 export interface ComparisonFilters {
   /** Which of our fascias to price against. Defaults to the first enabled one. */
   fasciaCode?: string | null;
   brand?: string | null;
   category?: string | null;
-  competitorId?: number | null;
-  position?: PricePosition | 'unmatched' | 'awaiting_price' | 'not_checked' | 'not_sold' | null;
+  /** Only the products in this one state. */
+  standing?: Standing | null;
   search?: string | null;
   limit?: number;
   offset?: number;
 }
 
-interface LatestObservationRow {
-  product_id: number;
-  competitor_id: number;
-  competitor_name: string;
-  competitor_slug: string;
-  competitor_has_logo: boolean;
-  price: number | null;
-  was_price: number | null;
-  promo: boolean;
-  in_stock: boolean | null;
-  source_url: string;
-  observed_at: string;
-}
-
-interface MatchCountRow {
-  product_id: number;
-  confirmed: number;
-  pending: number;
+/** A competitor that is switched on, in the order its column appears. */
+export interface WatchedCompetitor {
+  id: number;
+  name: string;
+  slug: string;
+  hasLogo: boolean;
 }
 
 export interface ComparisonPage {
   rows: ComparisonRow[];
+  /** How many products are being shown, of which `rows` is one page. */
   total: number;
-  summary: {
-    products: number;
-    withCompetitorPrice: number;
-    lower: number;
-    equal: number;
-    higher: number;
-    unmatched: number;
-    /** Looked for at every competitor; none sells it. */
-    notSold: number;
-    /** Not looked for at competitors yet. */
-    notChecked: number;
-    /** Products we cannot compare because no price file has supplied ours yet. */
-    awaitingOurPrice: number;
-    matchCoveragePct: number;
-  };
+  /** How many the site, brand, category and search select, whichever state is being shown. */
+  products: number;
+  /** How many of those are in each state. They always add up to `products`. */
+  counts: Record<Standing, number>;
+  competitors: WatchedCompetitor[];
+}
+
+/** Every competitor that is switched on, in the order their columns appear. */
+export async function watchedCompetitors(): Promise<WatchedCompetitor[]> {
+  const { rows } = await query<{ id: number; display_name: string; slug: string; has_logo: boolean }>(
+    `SELECT id, display_name, slug, (logo_data IS NOT NULL) AS has_logo
+     FROM competitors WHERE enabled ORDER BY display_name`,
+  );
+  return rows.map((row) => ({ id: Number(row.id), name: row.display_name, slug: row.slug, hasLogo: row.has_logo }));
+}
+
+interface Selection {
+  /** A SELECT of id, standing, gap, brand and product_name for every product the filters select. */
+  sql: string;
+  params: unknown[];
+  fascia: { id: number; code: string; name: string } | null;
+  competitors: WatchedCompetitor[];
 }
 
 /**
- * Not a page size — a hard ceiling on how many products one comparison
- * request will ever process, so a filter that happens to match everything
- * can't run away with memory. Well above any catalogue this app has ever
- * seen (three UK sites' worth of watches and jewellery); bump it if that
- * changes.
+ * Every product the filters select, and where each one stands.
+ *
+ * Settled in the database rather than here, over the whole selection: the
+ * tiles must count every product and not just the page being looked at, and a
+ * range is tens of thousands of products on a server with a tenth of a
+ * processor. Only the rows about to be shown are then loaded in full.
  */
-const PRODUCT_SAFETY_CAP = 50_000;
+async function selectProducts(filters: ComparisonFilters): Promise<Selection> {
+  // Prices are per fascia, so which one we are comparing against decides
+  // "our price" for every row on the page.
+  const { rows: fasciaRows } = await query<{ id: number; code: string; name: string }>(
+    `SELECT id, code, name FROM fascias
+     WHERE enabled AND ($1::text IS NULL OR code = $1)
+     ORDER BY code LIMIT 1`,
+    [filters.fasciaCode ?? null],
+  );
+  const fascia = fasciaRows[0] ?? null;
+  const competitors = await watchedCompetitors();
 
-/**
- * Comparison view (Spec §5.5): our price vs each competitor's latest price,
- * classified lower / equal / higher with £ and % delta, plus the cheapest
- * competitor per product.
- */
-export async function getComparison(filters: ComparisonFilters = {}): Promise<ComparisonPage> {
-  // `limit`/`offset` page the *returned* rows only. The summary tiles and the
-  // position filter both need to see every product matching brand/category/
-  // search — not just whichever page happened to be requested — so the query
-  // below fetches the whole filtered set (up to the safety cap) regardless,
-  // and paging is applied as the very last step.
-  //
-  // This used to run entirely inside SQL's LIMIT/OFFSET: a catalogue larger
-  // than one page had the "they are cheaper" stat tile and the position
-  // filter both silently undercounting past the first page, with nothing on
-  // screen to say so — exactly backwards for a comparison meant to cover the
-  // whole catalogue at once.
-  const pageLimit = filters.limit != null ? Math.max(filters.limit, 1) : null;
-  const offset = Math.max(filters.offset ?? 0, 0);
+  const params: unknown[] = [fascia?.id ?? null, competitors.map((competitor) => competitor.id)];
 
-  // Delisted products are not sold by any of our sites any more, so they are
-  // excluded rather than shown permanently awaiting a price.
-  const conditions: string[] = ['p.delisted_at IS NULL'];
-  const params: unknown[] = [];
-
+  const conditions: string[] = [
+    // What none of our feeds has any more is left out. What this site's feed
+    // lists as out of stock is not: with no price to sell it at anywhere it
+    // counts as delisted, and is not checked, but it is still in the range.
+    '(p.delisted_at IS NULL OR oos.product_id IS NOT NULL)',
+    // The range of the site that was chosen: what it has a price for, and what
+    // it lists as out of stock. A product sold only at another of our sites is
+    // not part of it, and counting it here made "All products" the same number
+    // whichever site was picked. One that no site has (added by hand) belongs
+    // to none, so it shows whichever is chosen rather than nowhere.
+    `(own.price IS NOT NULL OR oos.product_id IS NOT NULL
+      OR NOT EXISTS (SELECT 1 FROM fascia_prices x WHERE x.product_id = p.id AND x.price IS NOT NULL
+                     UNION ALL
+                     SELECT 1 FROM fascia_out_of_stock x WHERE x.product_id = p.id))`,
+  ];
   if (filters.brand) {
     params.push(filters.brand);
     conditions.push(`lower(p.brand) = lower($${params.length})`);
@@ -157,298 +196,303 @@ export async function getComparison(filters: ComparisonFilters = {}): Promise<Co
     );
   }
 
-  const where = conditions.length > 0 ? `WHERE ${conditions.join(' AND ')}` : '';
-
-  // Prices are per fascia, so which one we are comparing against decides
-  // "our price" for every row on the page.
-  const { rows: fasciaRows } = await query<{ id: number; code: string; name: string }>(
-    `SELECT id, code, name FROM fascias
-     WHERE enabled AND ($1::text IS NULL OR code = $1)
-     ORDER BY code LIMIT 1`,
-    [filters.fasciaCode ?? null],
-  );
-  const fascia = fasciaRows[0] ?? null;
-
-  const fasciaParam = params.length + 1;
-  params.push(fascia?.id ?? null);
-
-  // Every column a row needs. has_price and compared say which of the three
-  // states the product is in; neither is part of the product itself.
-  const columns = `p.id, p.internal_sku, p.brand, p.product_name, p.ean_mpn, p.category, p.image_url,
-            -- Per-fascia when we have it — the same SKU can have a different
-            -- page at each of our sites — falling back to the single shared
-            -- column for a product with no fascia_prices row at all.
-            COALESCE(fp.product_url, p.our_product_url) AS our_product_url,
-            p.specs, p.created_at, p.updated_at,
-            fp.price          AS our_price,
-            fp.regular_price  AS our_was_price,
-            fp.on_sale        AS our_on_sale,
-            COALESCE(fp.currency, p.currency) AS currency,
-            EXISTS (SELECT 1 FROM price_observations o WHERE o.product_id = p.id) AS has_price,
-            (p.compared_at IS NOT NULL) AS compared`;
-  const from = `FROM products p
-     LEFT JOIN fascia_prices fp
-       ON fp.product_id = p.id AND fp.fascia_id = $${fasciaParam}
-     ${where}`;
-  const priced = `EXISTS (SELECT 1 FROM price_observations o WHERE o.product_id = p.id)`;
-
-  // 1. The counts, over everything the filters select — every product, not
-  //    one page of them, however large the feeds are.
-  const { rows: countRows } = await query<{
-    products: number;
-    priced: number;
-    not_sold: number;
-    not_checked: number;
-    awaiting: number;
-  }>(
-    `SELECT count(*)::int AS products,
-            count(*) FILTER (WHERE x.has_price)::int AS priced,
-            count(*) FILTER (WHERE NOT x.has_price AND x.compared)::int AS not_sold,
-            count(*) FILTER (WHERE NOT x.has_price AND NOT x.compared)::int AS not_checked,
-            count(*) FILTER (WHERE x.our_price IS NULL)::int AS awaiting
-     FROM (SELECT ${columns} ${from}) x`,
-    params,
-  );
-  const counts = countRows[0]!;
-
-  // 2. Every product a competitor has priced, compared in full: the positions
-  //    and the price tiles come from these.
-  const { rows: pricedProducts } = await query<ProductRow>(
-    `SELECT ${columns} ${from} AND ${priced}
-     ORDER BY p.brand, p.product_name
-     LIMIT ${PRODUCT_SAFETY_CAP}`,
-    params,
-  );
-  const pricedRows = await buildRows(pricedProducts, filters.competitorId ?? null);
-
-  const summary = summarise(pricedRows);
-  summary.products = counts.products;
-  summary.withCompetitorPrice = counts.priced;
-  summary.unmatched = counts.not_sold + counts.not_checked;
-  summary.notSold = counts.not_sold;
-  summary.notChecked = counts.not_checked;
-  summary.awaitingOurPrice = counts.awaiting;
-  summary.matchCoveragePct = counts.products === 0 ? 0 : round2((counts.priced / counts.products) * 100);
-
-  // Biggest undercut first: that is the one to act on.
-  const severity = (row: ComparisonRow) =>
-    row.position === 'higher' ? 0 : row.position === 'equal' ? 1 : row.position === 'lower' ? 2 : 3;
-  const byUrgency = (x: ComparisonRow, y: ComparisonRow) =>
-    severity(x) - severity(y) ||
-    (x.position === 'lower' ? (x.deltaPct ?? 0) - (y.deltaPct ?? 0) : (y.deltaPct ?? 0) - (x.deltaPct ?? 0));
-
-  // 3. A page of products with no competitor price, straight from SQL.
-  const unpricedPage = async (condition: string, skip: number, take: number | null) => {
-    const { rows: found } = await query<ProductRow>(
-      `SELECT ${columns} ${from} AND NOT ${priced} ${condition}
-       ORDER BY p.brand, p.product_name
-       OFFSET ${Math.max(skip, 0)} ${take != null ? `LIMIT ${Math.max(take, 0)}` : `LIMIT ${PRODUCT_SAFETY_CAP}`}`,
-      params,
-    );
-    return buildRows(found, filters.competitorId ?? null);
-  };
-
-  const position = filters.position ?? null;
-  if (position === 'lower' || position === 'equal' || position === 'higher') {
-    const matching = pricedRows.filter((row) => row.position === position).sort(byUrgency);
-    const paged = pageLimit != null ? matching.slice(offset, offset + pageLimit) : matching;
-    return { rows: paged, total: matching.length, summary };
-  }
-  if (position === 'not_checked' || position === 'not_sold' || position === 'unmatched') {
-    const condition =
-      position === 'not_checked' ? 'AND p.compared_at IS NULL' : position === 'not_sold' ? 'AND p.compared_at IS NOT NULL' : '';
-    const total =
-      position === 'not_checked' ? counts.not_checked : position === 'not_sold' ? counts.not_sold : summary.unmatched;
-    return { rows: await unpricedPage(condition, offset, pageLimit), total, summary };
-  }
-  if (position === 'awaiting_price') {
-    const { rows: found } = await query<ProductRow>(
-      `SELECT ${columns} ${from} AND fp.price IS NULL
-       ORDER BY p.brand, p.product_name
-       OFFSET ${offset} LIMIT ${pageLimit ?? PRODUCT_SAFETY_CAP}`,
-      params,
-    );
-    return { rows: await buildRows(found, filters.competitorId ?? null), total: counts.awaiting, summary };
-  }
-
-  // Everything: priced products first, most urgent at the top, then the rest.
-  const ordered = [...pricedRows].sort(byUrgency);
-  const fromPriced = pageLimit != null ? ordered.slice(offset, offset + pageLimit) : ordered.slice(offset);
-  const stillWanted = pageLimit != null ? pageLimit - fromPriced.length : null;
-  const rest =
-    stillWanted == null || stillWanted > 0
-      ? await unpricedPage('', Math.max(offset - ordered.length, 0), stillWanted)
-      : [];
-  return { rows: [...fromPriced, ...rest], total: counts.products, summary };
+  const sql = `SELECT p.id, p.brand, p.product_name,
+            CASE
+              WHEN live.price IS NULL AND (own.in_stock IS FALSE OR oos.product_id IS NOT NULL) THEN 'ours_out_of_stock'
+              WHEN live.price IS NULL THEN 'no_price'
+              WHEN abs(live.price - theirs.price) < ${EQUALITY_EPSILON} THEN 'equal'
+              WHEN theirs.price < live.price THEN 'higher'
+              WHEN theirs.price > live.price THEN 'lower'
+              WHEN theirs.product_id IS NOT NULL THEN 'unavailable'
+              WHEN listed.product_id IS NOT NULL THEN 'listed'
+              WHEN cardinality($2::bigint[]) > 0 AND p.looked_for @> $2::bigint[] THEN 'not_sold'
+              ELSE 'not_checked'
+            END AS standing,
+            abs(live.price - theirs.price) / NULLIF(live.price, 0) AS gap
+       FROM products p
+       LEFT JOIN fascia_prices own ON own.product_id = p.id AND own.fascia_id = $1
+       LEFT JOIN our_live_prices live ON live.product_id = p.id AND live.fascia_id = $1
+       LEFT JOIN fascia_out_of_stock oos ON oos.product_id = p.id AND oos.fascia_id = $1
+       -- The cheapest that can be bought today. Null, with the row still
+       -- there, when every one of them is out of stock.
+       LEFT JOIN (SELECT product_id, min(price) FILTER (WHERE in_stock IS NOT FALSE) AS price
+                    FROM current_competitor_prices GROUP BY product_id) theirs ON theirs.product_id = p.id
+       LEFT JOIN (SELECT DISTINCT m.product_id
+                    FROM product_matches m JOIN competitors c ON c.id = m.competitor_id AND c.enabled
+                   WHERE m.status = 'confirmed' AND m.flagged_at IS NULL) listed ON listed.product_id = p.id
+      WHERE ${conditions.join(' AND ')}`;
+  return { sql, params, fascia, competitors };
 }
 
-type ProductRow = Product & { has_price: boolean; compared: boolean };
+/** By state, in the order of STANDINGS; within one, the widest gap first; then by name. */
+const LISTING_ORDER = `array_position(ARRAY['${STANDINGS.join("','")}'], standing),
+  gap DESC NULLS LAST, brand, product_name, id`;
 
-/** Turn products into rows: every competitor's latest price and our position against the cheapest. */
-async function buildRows(products: ProductRow[], competitorId: number | null): Promise<ComparisonRow[]> {
-  if (products.length === 0) return [];
-  const productIds = products.map((product) => product.id);
+/**
+ * Comparison view (Spec §5.5): our price against each competitor's latest, with
+ * the gap in pounds and per cent, and where each product stands.
+ */
+export async function getComparison(filters: ComparisonFilters = {}): Promise<ComparisonPage> {
+  const selection = await selectProducts(filters);
+  const params = [...selection.params, filters.standing ?? null, Math.max(filters.offset ?? 0, 0), Math.max(filters.limit ?? 100, 1)];
+  const at = selection.params.length;
 
-  // Latest observation per (product, competitor).
-  const { rows: observations } = await query<LatestObservationRow>(
-    `SELECT DISTINCT ON (o.product_id, o.competitor_id)
-            o.product_id, o.competitor_id, c.display_name AS competitor_name,
-            c.slug AS competitor_slug, (c.logo_data IS NOT NULL) AS competitor_has_logo,
-            o.price, o.was_price, o.promo, o.in_stock, o.source_url, o.observed_at
-     FROM price_observations o
-     JOIN competitors c ON c.id = o.competitor_id
-     WHERE o.product_id = ANY($1::bigint[])
-       AND ($2::bigint IS NULL OR o.competitor_id = $2::bigint)
-     ORDER BY o.product_id, o.competitor_id, o.observed_at DESC`,
-    [productIds, competitorId],
+  // One query for the counts and the page, so both describe the same moment.
+  const { rows } = await query<{ standing: Standing; products: number | null; id: number | null }>(
+    `WITH selected AS MATERIALIZED (${selection.sql}),
+     shown AS (
+       SELECT id, standing, row_number() OVER (ORDER BY ${LISTING_ORDER}) AS place
+         FROM selected WHERE $${at + 1}::text IS NULL OR standing = $${at + 1}
+     )
+     SELECT standing, count(*)::int AS products, NULL::bigint AS id, 0::bigint AS place FROM selected GROUP BY standing
+     UNION ALL
+     SELECT standing, NULL, id, place FROM shown
+      WHERE place > $${at + 2}::bigint AND place <= $${at + 2}::bigint + $${at + 3}::bigint
+     ORDER BY place`,
+    params,
   );
 
-  const { rows: matchCounts } = await query<MatchCountRow>(
-    `SELECT product_id,
-            count(*) FILTER (WHERE status = 'confirmed') AS confirmed,
-            count(*) FILTER (WHERE status = 'pending')   AS pending
-     FROM product_matches
-     WHERE product_id = ANY($1::bigint[])
-     GROUP BY product_id`,
-    [productIds],
-  );
-
-  const observationsByProduct = new Map<number, LatestObservationRow[]>();
-  for (const observation of observations) {
-    const list = observationsByProduct.get(observation.product_id) ?? [];
-    list.push(observation);
-    observationsByProduct.set(observation.product_id, list);
-  }
-
-  const countsByProduct = new Map(matchCounts.map((row) => [row.product_id, row]));
-
-  const rows: ComparisonRow[] = products.map((product) => {
-    const { has_price: hasPrice, compared, ...productFields } = product;
-    const productObservations = observationsByProduct.get(product.id) ?? [];
-
-    // Without a price of our own there is nothing to compare against. The
-    // competitor's price is still recorded and shown; no position or delta is
-    // invented for it.
-    const ourPrice = product.our_price;
-
-    // Not returned on the row — only ever used here to pick the cheapest
-    // purchasable competitor. Building the full per-competitor breakdown was
-    // previously serialised on every row for every product/competitor pair
-    // and sent to the client, which stopped reading it once the drawer's
-    // coverage table (services/comparison.ts's getProductCoverage) took over
-    // showing every competitor's outcome — this is the one place it is still
-    // needed, to compute a single "best" figure per row.
-    const competitorPrices = productObservations.map((observation) => {
-      const canCompare = ourPrice != null && observation.price != null;
-      const { deltaAbs, deltaPct } = canCompare
-        ? priceDelta(ourPrice, observation.price!)
-        : { deltaAbs: null, deltaPct: null };
-      const position = canCompare ? classifyPosition(ourPrice, observation.price!) : null;
-
-      return {
-        competitorId: observation.competitor_id,
-        competitorName: observation.competitor_name,
-        price: observation.price,
-        wasPrice: observation.was_price,
-        promo: observation.promo,
-        inStock: observation.in_stock,
-        position,
-        basis: comparisonBasis(
-          productFields.our_on_sale === true,
-          observation.promo === true,
-        ),
-        deltaAbs,
-        deltaPct,
-        observedAt: observation.observed_at,
-        // So every price on the page can be a link to the page it came from.
-        sourceUrl: observation.source_url,
-      };
-    });
-
-    // Cheapest competitor drives the headline position. Out-of-stock listings are
-    // excluded — an unbuyable price is not a competitive threat.
-    const purchasable = competitorPrices.filter(
-      (entry) => entry.price != null && entry.inStock !== false,
-    );
-    const cheapest = purchasable.reduce<(typeof purchasable)[number] | null>(
-      (best, entry) => (best == null || entry.price! < best.price! ? entry : best),
-      null,
-    );
-
-    const counts = countsByProduct.get(product.id);
-
-    return {
-      product: productFields as Product,
-      bestCompetitorPrice: cheapest?.price ?? null,
-      bestCompetitorId: cheapest?.competitorId ?? null,
-      bestCompetitorName: cheapest?.competitorName ?? null,
-      position: cheapest?.position ?? null,
-      deltaAbs: cheapest?.deltaAbs ?? null,
-      deltaPct: cheapest?.deltaPct ?? null,
-      observedAt: cheapest?.observedAt ?? null,
-      ourPriceMissing: ourPrice == null,
-      // Every competitor's latest price, not only the cheapest. The headline
-      // figures above answer "are we being beaten"; this answers "by whom, and
-      // where does everyone else sit", which is the side-by-side view the
-      // comparison is actually for. It was being computed and thrown away.
-      competitors: competitorPrices,
-      matchStatus: {
-        confirmed: counts?.confirmed ?? 0,
-        pending: counts?.pending ?? 0,
-      },
-      compareStatus: hasPrice ? 'priced' : compared ? 'not_sold' : 'not_checked',
-    };
-  });
-  return rows;
-}
-
-
-
-
-function summarise(rows: ComparisonRow[]): ComparisonPage['summary'] {
-  const summary = { ...emptySummary(), products: rows.length };
+  const counts = Object.fromEntries(STANDINGS.map((standing) => [standing, 0])) as Record<Standing, number>;
+  const page: { id: number; standing: Standing }[] = [];
   for (const row of rows) {
-    // A competitor price we found but cannot compare still counts as matched —
-    // it is the price file that is missing, not the match.
-    if (row.bestCompetitorPrice != null) summary.withCompetitorPrice += 1;
-    else summary.unmatched += 1;
-
-    if (row.ourPriceMissing) summary.awaitingOurPrice += 1;
-    else if (row.position !== null) summary[row.position] += 1;
+    if (row.id == null) counts[row.standing] = row.products ?? 0;
+    else page.push({ id: Number(row.id), standing: row.standing });
   }
-  summary.matchCoveragePct =
-    rows.length === 0 ? 0 : round2((summary.withCompetitorPrice / rows.length) * 100);
-  return summary;
+  const products = Object.values(counts).reduce((sum, count) => sum + count, 0);
+
+  return {
+    rows: await buildRows(page, selection.fascia?.id ?? null),
+    total: filters.standing ? counts[filters.standing] : products,
+    products,
+    counts,
+    competitors: selection.competitors,
+  };
 }
 
-function emptySummary(): ComparisonPage['summary'] {
+/** How many products are loaded at a time for a download. */
+const DOWNLOAD_CHUNK = 500;
+
+export interface ComparisonDownload {
+  total: number;
+  competitors: WatchedCompetitor[];
+  siteName: string | null;
+  /** The rows, in the order the page lists them, a few hundred at a time. */
+  rows: AsyncGenerator<ComparisonRow>;
+}
+
+/**
+ * Every row the filters select, for a download: all of them, however many.
+ *
+ * Only the list of products is held; the rows themselves are loaded a few
+ * hundred at a time and let go once written. A whole range at once does not
+ * fit beside a running check on the smallest server.
+ */
+export async function downloadComparison(filters: ComparisonFilters): Promise<ComparisonDownload> {
+  const selection = await selectProducts(filters);
+  const { rows: selected } = await query<{ id: number; standing: Standing }>(
+    `WITH selected AS (${selection.sql})
+     SELECT id, standing FROM selected
+      WHERE $${selection.params.length + 1}::text IS NULL OR standing = $${selection.params.length + 1}
+      ORDER BY ${LISTING_ORDER}`,
+    [...selection.params, filters.standing ?? null],
+  );
+
+  async function* rows(): AsyncGenerator<ComparisonRow> {
+    for (let from = 0; from < selected.length; from += DOWNLOAD_CHUNK) {
+      yield* await buildRows(selected.slice(from, from + DOWNLOAD_CHUNK), selection.fascia?.id ?? null, false);
+    }
+  }
   return {
-    products: 0,
-    withCompetitorPrice: 0,
-    lower: 0,
-    equal: 0,
-    higher: 0,
-    unmatched: 0,
-    notSold: 0,
-    notChecked: 0,
-    awaitingOurPrice: 0,
-    matchCoveragePct: 0,
+    total: selected.length,
+    competitors: selection.competitors,
+    siteName: selection.fascia?.name ?? null,
+    rows: rows(),
   };
+}
+
+/**
+ * A check that came back without an answer: it failed, or their site turned us
+ * away before it got to this product. (A page that turned out to be a
+ * different product is an answer, just not a useful one.) For a row of
+ * scrape_run_items called `i`.
+ */
+export const FAILED_CHECK = `((i.status = 'error' AND i.error_kind IS DISTINCT FROM 'identity_mismatch') OR i.error_kind = 'blocked')`;
+
+type ProductRow = Product & { looked_for: string[] };
+
+interface LatestObservationRow {
+  product_id: number;
+  competitor_id: number;
+  competitor_name: string;
+  price: number;
+  was_price: number | null;
+  promo: boolean;
+  in_stock: boolean | null;
+  lead_text: string | null;
+  lead_days: number | null;
+  source_url: string;
+  observed_at: string;
+}
+
+/** Load the products named, in the order given, with every competitor's latest price against ours. */
+async function buildRows(
+  wanted: { id: number; standing: Standing }[],
+  fasciaId: number | null,
+  withSpecs = true,
+): Promise<ComparisonRow[]> {
+  if (wanted.length === 0) return [];
+  const productIds = wanted.map((row) => Number(row.id));
+
+  const [{ rows: products }, { rows: observations }, { rows: listed }, { rows: failed }] = await Promise.all([
+    query<ProductRow>(
+      `SELECT p.id, p.internal_sku, p.brand, p.product_name, p.ean_mpn, p.gtin, p.mpn, p.category, p.image_url, p.source,
+              -- Per-fascia when we have it — the same SKU can have a different
+              -- page at each of our sites — falling back to the single shared
+              -- column for a product with no fascia_prices row at all.
+              COALESCE(own.product_url, oos.product_url, p.our_product_url) AS our_product_url,
+              ${withSpecs ? 'p.specs' : `'{}'::jsonb AS specs`}, p.created_at, p.updated_at, p.looked_for,
+              live.price          AS our_price,
+              live.regular_price  AS our_was_price,
+              live.on_sale        AS our_on_sale,
+              CASE WHEN live.price IS NOT NULL THEN TRUE
+                   WHEN own.in_stock IS FALSE OR oos.product_id IS NOT NULL THEN FALSE END AS our_in_stock,
+              CASE WHEN live.price IS NULL THEN COALESCE(own.price, oos.price) END AS our_out_of_stock_price,
+              -- A delivery promise says nothing about something out of stock.
+              CASE WHEN live.price IS NOT NULL THEN p.our_lead_text END AS our_lead_text,
+              CASE WHEN live.price IS NOT NULL THEN p.our_lead_days END AS our_lead_days,
+              COALESCE(own.currency, p.currency) AS currency
+         FROM products p
+         LEFT JOIN fascia_prices own ON own.product_id = p.id AND own.fascia_id = $2
+         LEFT JOIN our_live_prices live ON live.product_id = p.id AND live.fascia_id = $2
+         LEFT JOIN fascia_out_of_stock oos ON oos.product_id = p.id AND oos.fascia_id = $2
+        WHERE p.id = ANY($1::bigint[])`,
+      [productIds, fasciaId],
+    ),
+    // What each competitor charges now: the latest price that counts, by the
+    // same definition every other page uses (migration 031).
+    query<LatestObservationRow>(
+      `SELECT o.product_id, o.competitor_id, c.display_name AS competitor_name,
+              o.price, o.was_price, o.promo, o.in_stock, o.lead_text, o.lead_days, o.source_url, o.observed_at
+         FROM current_competitor_prices o
+         JOIN competitors c ON c.id = o.competitor_id
+        WHERE o.product_id = ANY($1::bigint[])
+        ORDER BY o.product_id, c.display_name`,
+      [productIds],
+    ),
+    // Pages known to be this product that have given no price: "listed, no
+    // price read", which is not the same as "not sold here".
+    query<{ product_id: number; competitor_id: number; competitor_url: string }>(
+      `SELECT m.product_id, m.competitor_id, m.competitor_url
+         FROM product_matches m
+         JOIN competitors c ON c.id = m.competitor_id AND c.enabled
+        WHERE m.product_id = ANY($1::bigint[]) AND m.status = 'confirmed' AND m.flagged_at IS NULL`,
+      [productIds],
+    ),
+    // Looked for, but the check failed: "couldn't check" is not "not checked yet".
+    query<{ product_id: number; competitor_id: number; reason: string | null }>(
+      `SELECT p.id AS product_id, c.id AS competitor_id, i.error AS reason
+         FROM products p
+         JOIN competitors c ON c.enabled AND NOT (c.id = ANY(p.looked_for))
+         JOIN LATERAL (SELECT status, error_kind, error FROM scrape_run_items
+                        WHERE product_id = p.id AND competitor_id = c.id
+                        ORDER BY created_at DESC LIMIT 1) i ON TRUE
+        WHERE p.id = ANY($1::bigint[]) AND ${FAILED_CHECK}`,
+      [productIds],
+    ),
+  ]);
+
+  const byId = new Map(products.map((product) => [Number(product.id), product]));
+  const observationsOf = groupBy(observations, (row) => Number(row.product_id));
+  const listedAt = groupBy(listed, (row) => Number(row.product_id));
+  const failedAt = groupBy(failed, (row) => Number(row.product_id));
+
+  return wanted.flatMap(({ id, standing }): ComparisonRow[] => {
+    const found = byId.get(Number(id));
+    // Deleted in the moment between choosing the page and loading it.
+    if (!found) return [];
+    const { looked_for: lookedFor, ...product } = found;
+
+    // Out of stock with us, our listed price is still shown, and so is how far
+    // each competitor is from it. It just does not count towards where we stand.
+    const shownPrice = product.our_price ?? product.our_out_of_stock_price ?? null;
+    const competitors = (observationsOf.get(Number(id)) ?? []).map((observation) =>
+      competitorPrice(observation, shownPrice, product.our_on_sale === true),
+    );
+
+    // An unbuyable price is shown but is not somebody undercutting us.
+    const cheapest = competitors
+      .filter((entry) => entry.price != null && entry.inStock !== false)
+      .reduce<RowCompetitorPrice | null>((best, entry) => (best == null || entry.price! < best.price! ? entry : best), null);
+    const live = product.our_price != null;
+    const pricedAt = new Set(competitors.map((entry) => entry.competitorId));
+    const listedNoPrice = (listedAt.get(Number(id)) ?? [])
+      .map((row) => ({ competitorId: Number(row.competitor_id), url: row.competitor_url }))
+      .filter((page) => !pricedAt.has(page.competitorId));
+    const answered = new Set([...pricedAt, ...listedNoPrice.map((page) => page.competitorId)]);
+
+    return [
+      {
+        product: product as Product,
+        standing,
+        bestCompetitorPrice: cheapest?.price ?? null,
+        bestCompetitorId: cheapest?.competitorId ?? null,
+        bestCompetitorName: cheapest?.competitorName ?? null,
+        observedAt: cheapest?.observedAt ?? null,
+        deltaAbs: live ? (cheapest?.deltaAbs ?? null) : null,
+        deltaPct: live ? (cheapest?.deltaPct ?? null) : null,
+        competitors,
+        listedNoPrice,
+        couldNotCheck: (failedAt.get(Number(id)) ?? [])
+          .map((row) => ({ competitorId: Number(row.competitor_id), reason: row.reason }))
+          .filter((failure) => !answered.has(failure.competitorId)),
+        lookedFor: lookedFor.map(Number),
+      },
+    ];
+  });
+}
+
+/** One competitor's latest price, against ours when there is one to set it against. */
+function competitorPrice(observation: LatestObservationRow, ourPrice: number | null, ourOnSale: boolean): RowCompetitorPrice {
+  const { deltaAbs, deltaPct } =
+    ourPrice != null ? priceDelta(ourPrice, observation.price) : { deltaAbs: null, deltaPct: null };
+  return {
+    competitorId: Number(observation.competitor_id),
+    competitorName: observation.competitor_name,
+    price: observation.price,
+    wasPrice: observation.was_price,
+    promo: observation.promo,
+    inStock: observation.in_stock,
+    // A delivery promise on the page of something that is out of stock is the
+    // shop's general one, not about this product.
+    leadText: observation.in_stock === false ? null : observation.lead_text,
+    leadDays: observation.in_stock === false ? null : observation.lead_days,
+    position: ourPrice != null ? classifyPosition(ourPrice, observation.price) : null,
+    basis: comparisonBasis(ourOnSale, observation.promo === true),
+    deltaAbs,
+    deltaPct,
+    observedAt: observation.observed_at,
+    // So every price on the page can be a link to the page it came from.
+    sourceUrl: observation.source_url,
+  };
+}
+
+function groupBy<T>(rows: T[], keyOf: (row: T) => number): Map<number, T[]> {
+  const groups = new Map<number, T[]>();
+  for (const row of rows) {
+    const key = keyOf(row);
+    const group = groups.get(key);
+    if (group) group.push(row);
+    else groups.set(key, [row]);
+  }
+  return groups;
 }
 
 function round2(value: number): number {
   return Math.round(value * 100) / 100;
 }
 
-export type CoverageStatus =
-  | 'priced'
-  | 'matched_awaiting_price'
-  | 'pending_review'
-  | 'not_listed'
-  | 'not_stocked'
-  | 'rejected'
-  | 'error'
-  | 'not_scanned';
+/** What one competitor has for one product, in the words the pages use. */
+export type CoverageStatus = 'priced' | 'listed' | 'not_sold' | 'could_not_check' | 'not_checked';
 
 export interface CoverageEntry {
   competitorId: number;
@@ -456,213 +500,111 @@ export interface CoverageEntry {
   competitorSlug: string;
   competitorHasLogo: boolean;
   status: CoverageStatus;
-  price: number | null;
-  wasPrice: number | null;
-  inStock: boolean | null;
-  position: PricePosition | null;
-  sourceUrl: string | null;
-  observedAt: string | null;
-  /** Plain-English explanation, set on every non-priced status. */
+  /** Why there is no price, in a sentence. Null when there is one. */
   reason: string | null;
-  /** When this competitor was last actually scanned for this product, regardless of outcome. */
-  lastScannedAt: string | null;
-}
-
-export interface ProductCoverage {
-  competitors: CoverageEntry[];
-  /** Every enabled competitor has been checked and none of them stock it. */
-  notSoldAnywhere: boolean;
-}
-
-interface CoverageQueryRow {
-  competitor_id: number;
-  competitor_name: string;
-  competitor_slug: string;
-  competitor_has_logo: boolean;
-  competitor_brands: string[];
-  match_status: 'pending' | 'confirmed' | 'rejected' | null;
-  match_url: string | null;
-  obs_price: number | null;
-  obs_was_price: number | null;
-  obs_in_stock: boolean | null;
-  obs_source_url: string | null;
-  obs_observed_at: string | null;
-  item_status: 'ok' | 'error' | 'skipped' | null;
-  item_error_kind: string | null;
-  item_error: string | null;
-  item_created_at: string | null;
+  /** The page they list it on, when one is known. */
+  url: string | null;
+  /** When the app last looked at this competitor for this product, whatever came of it. */
+  lastCheckedAt: string | null;
 }
 
 /**
- * Every enabled competitor's outcome for one product — priced, or a
- * plain-English reason it isn't. Unlike `competitorPrices` on a comparison
- * row (which only ever lists competitors a price was actually recorded for),
- * this always lists every enabled competitor, so a product genuinely absent
- * everywhere reads as that rather than an empty table.
+ * Every competitor's outcome for one product, for the panel that opens beside
+ * All products: the price itself is on the row already, so this is mostly why
+ * the others have none.
  */
-export async function getProductCoverage(
-  productId: number,
-  ourPrice: number | null = null,
-): Promise<ProductCoverage> {
-  const { rows: productRows } = await query<{ brand: string }>(
-    'SELECT brand FROM products WHERE id = $1',
-    [productId],
-  );
-  const product = productRows[0];
-  if (!product) return { competitors: [], notSoldAnywhere: false };
-
-  const { rows } = await query<CoverageQueryRow>(
+export async function getProductCoverage(productId: number): Promise<{ competitors: CoverageEntry[] }> {
+  const { rows } = await query<{
+    competitor_id: number;
+    competitor_name: string;
+    competitor_slug: string;
+    competitor_has_logo: boolean;
+    competitor_brands: string[] | null;
+    brand: string;
+    looked_for: boolean;
+    price_url: string | null;
+    priced_at: string | null;
+    match_url: string | null;
+    item_failed: boolean | null;
+    item_error_kind: string | null;
+    item_error: string | null;
+    item_at: string | null;
+  }>(
     `SELECT c.id AS competitor_id, c.display_name AS competitor_name, c.slug AS competitor_slug,
             (c.logo_data IS NOT NULL) AS competitor_has_logo, c.brands AS competitor_brands,
-            m.status AS match_status, m.competitor_url AS match_url,
-            o.price AS obs_price, o.was_price AS obs_was_price, o.in_stock AS obs_in_stock,
-            o.source_url AS obs_source_url, o.observed_at AS obs_observed_at,
-            i.status AS item_status, i.error_kind AS item_error_kind, i.error AS item_error,
-            i.created_at AS item_created_at
-     FROM competitors c
-     -- Prefer a confirmed match over a pending/rejected one if more than one exists.
-     LEFT JOIN LATERAL (
-       SELECT * FROM product_matches
-       WHERE product_id = $1 AND competitor_id = c.id
-       ORDER BY (status = 'confirmed') DESC, updated_at DESC
-       LIMIT 1
-     ) m ON TRUE
-     LEFT JOIN LATERAL (
-       SELECT * FROM price_observations
-       WHERE product_id = $1 AND competitor_id = c.id
-       ORDER BY observed_at DESC
-       LIMIT 1
-     ) o ON TRUE
-     LEFT JOIN LATERAL (
-       SELECT * FROM scrape_run_items
-       WHERE product_id = $1 AND competitor_id = c.id
-       ORDER BY created_at DESC
-       LIMIT 1
-     ) i ON TRUE
-     WHERE c.enabled = TRUE
-     ORDER BY c.display_name`,
+            p.brand, (c.id = ANY(p.looked_for)) AS looked_for,
+            o.source_url AS price_url, o.observed_at AS priced_at, m.competitor_url AS match_url,
+            ${FAILED_CHECK} AS item_failed, i.error_kind AS item_error_kind, i.error AS item_error,
+            i.created_at AS item_at
+       FROM products p
+       CROSS JOIN competitors c
+       LEFT JOIN current_competitor_prices o ON o.product_id = p.id AND o.competitor_id = c.id
+       LEFT JOIN product_matches m ON m.product_id = p.id AND m.competitor_id = c.id
+             AND m.status = 'confirmed' AND m.flagged_at IS NULL
+       LEFT JOIN LATERAL (
+         SELECT status, error_kind, error, created_at FROM scrape_run_items
+          WHERE product_id = p.id AND competitor_id = c.id
+          ORDER BY created_at DESC LIMIT 1
+       ) i ON TRUE
+      WHERE p.id = $1 AND c.enabled
+      ORDER BY c.display_name`,
     [productId],
   );
 
-  const competitors: CoverageEntry[] = rows.map((row) => {
-    const base = {
-      competitorId: row.competitor_id,
-      competitorName: row.competitor_name,
-      competitorSlug: row.competitor_slug,
-      competitorHasLogo: row.competitor_has_logo,
-      lastScannedAt: row.item_created_at,
-    };
-    const notPriced = {
-      price: null,
-      wasPrice: null,
-      inStock: null,
-      position: null,
-      sourceUrl: null,
-      observedAt: null,
-    };
-
-    if (row.obs_price != null) {
-      const canCompare = ourPrice != null;
+  return {
+    competitors: rows.map((row): CoverageEntry => {
+      const base = {
+        competitorId: Number(row.competitor_id),
+        competitorName: row.competitor_name,
+        competitorSlug: row.competitor_slug,
+        competitorHasLogo: row.competitor_has_logo,
+        url: row.price_url ?? row.match_url,
+        lastCheckedAt: row.item_at,
+      };
+      if (row.price_url != null) {
+        return { ...base, status: 'priced', reason: null, lastCheckedAt: row.priced_at };
+      }
+      if (row.match_url != null) {
+        return {
+          ...base,
+          status: 'listed',
+          reason: `${row.competitor_name} lists it, but their page has not given a price we could read.`,
+        };
+      }
+      if (row.looked_for) {
+        const brands = row.competitor_brands ?? [];
+        const stocksBrand = brands.length === 0 || brands.some((brand) => brand.toLowerCase() === row.brand.toLowerCase());
+        return {
+          ...base,
+          status: 'not_sold',
+          reason: stocksBrand
+            ? 'Looked for, and nothing they list has the same barcode or reference.'
+            : `${row.competitor_name} is set up here as not selling ${row.brand}.`,
+        };
+      }
+      if (row.item_error_kind === 'identity_mismatch') {
+        return {
+          ...base,
+          status: 'not_checked',
+          reason:
+            'The page we had for it now shows a different product, so its price no longer counts. ' +
+            'The next check looks for the right page.',
+        };
+      }
+      if (row.item_failed) {
+        return {
+          ...base,
+          status: 'could_not_check',
+          reason: row.item_error ? `The last check failed: ${row.item_error}` : 'The last check failed.',
+        };
+      }
       return {
         ...base,
-        status: 'priced' as const,
-        price: row.obs_price,
-        wasPrice: row.obs_was_price,
-        inStock: row.obs_in_stock,
-        position: canCompare ? classifyPosition(ourPrice!, row.obs_price) : null,
-        sourceUrl: row.obs_source_url,
-        observedAt: row.obs_observed_at,
-        reason: null,
+        status: 'not_checked',
+        reason: row.item_at ? 'To be looked for again at the next check.' : 'Not looked for here yet.',
       };
-    }
-
-    if (row.match_status === 'confirmed') {
-      return {
-        ...base,
-        ...notPriced,
-        sourceUrl: row.match_url,
-        status: 'matched_awaiting_price' as const,
-        reason: `Matched to ${row.match_url}, but not scraped for a price yet.`,
-      };
-    }
-    if (row.match_status === 'pending') {
-      return {
-        ...base,
-        ...notPriced,
-        status: 'pending_review' as const,
-        reason: 'A candidate listing was found and is waiting for review in Match review.',
-      };
-    }
-    if (row.match_status === 'rejected') {
-      return {
-        ...base,
-        ...notPriced,
-        status: 'rejected' as const,
-        reason: row.item_error ?? 'A candidate listing was found here but rejected in Match review.',
-      };
-    }
-
-    // No match row of any kind — check why, most specific reason first.
-    const brands = row.competitor_brands ?? [];
-    if (brands.length > 0 && !brands.some((brand) => brand.toLowerCase() === product.brand.toLowerCase())) {
-      return {
-        ...base,
-        ...notPriced,
-        status: 'not_stocked' as const,
-        reason: `${row.competitor_name} is not configured as stocking ${product.brand}.`,
-      };
-    }
-    if (row.item_status === 'skipped' && row.item_error_kind === 'not_listed') {
-      return {
-        ...base,
-        ...notPriced,
-        status: 'not_listed' as const,
-        reason: row.item_error ?? `${row.competitor_name} does not list this product.`,
-      };
-    }
-    if (row.item_status === 'skipped') {
-      return {
-        ...base,
-        ...notPriced,
-        status: 'not_stocked' as const,
-        reason: row.item_error,
-      };
-    }
-    if (row.item_status === 'error') {
-      return {
-        ...base,
-        ...notPriced,
-        status: 'error' as const,
-        reason: row.item_error ?? 'The last scan failed.',
-      };
-    }
-    if (row.item_status === 'ok') {
-      // Discovery ran and opened at least one candidate, but nothing cleared
-      // the match confidence bar, so no product_matches row was ever stored.
-      return {
-        ...base,
-        ...notPriced,
-        status: 'rejected' as const,
-        reason: row.item_error ?? 'A candidate was found but did not clear the match confidence bar.',
-      };
-    }
-
-    return {
-      ...base,
-      ...notPriced,
-      status: 'not_scanned' as const,
-      reason: 'Not scanned yet — run a scan to check.',
-    };
-  });
-
-  const notSoldAnywhere =
-    competitors.length > 0 &&
-    competitors.every(
-      (entry) =>
-        entry.status === 'not_listed' || entry.status === 'not_stocked' || entry.status === 'rejected',
-    );
-
-  return { competitors, notSoldAnywhere };
+    }),
+  };
 }
 
 /** Observation history for one product, for the drill-in panel. */
@@ -671,7 +613,7 @@ export async function getProductHistory(productId: number, limit = 200) {
     `SELECT o.id, o.competitor_id, c.display_name AS competitor_name, c.slug AS competitor_slug,
             (c.logo_data IS NOT NULL) AS competitor_has_logo,
             o.price, o.was_price, o.promo, o.in_stock, o.source_url, o.observed_at
-     FROM price_observations o
+     FROM competitor_prices o
      JOIN competitors c ON c.id = o.competitor_id
      WHERE o.product_id = $1
      ORDER BY o.observed_at DESC

@@ -7,8 +7,9 @@ import { extractSearchResults } from '../scraping/extract.js';
 import { fetchAndExtract } from '../scraping/fetchAndExtract.js';
 import { fetchPage } from '../scraping/fetcher.js';
 import { canonicalAttributeName } from './attributes.js';
-import { recordCatalogueListing } from '../scraping/catalogue.js';
-import { PRE_OWNED, trustedReferenceFields } from './catalogueMatch.js';
+import { recordCatalogueFailure, recordCatalogueListing } from '../scraping/catalogue.js';
+import { Refusals } from '../scraping/refusals.js';
+import { pagesHeld, PRE_OWNED, trustedReferenceFields } from './catalogueMatch.js';
 import { looksLikeGtin, referenceContradicts } from './identifiers.js';
 import { findCandidateUrls } from './sitemapDiscovery.js';
 import { AUTO_ACCEPT_THRESHOLD, MIN_CANDIDATE_THRESHOLD, scoreCandidate, type CandidateListing } from './score.js';
@@ -72,6 +73,13 @@ export const DISCOVERY_BUDGET_MS = 150_000;
  */
 export const MAX_CANDIDATES = 25;
 
+/**
+ * How many look-alike addresses are considered. Those whose pages are already
+ * held are compared without asking for them again, so only the ones that are
+ * not count towards the twenty-five.
+ */
+const ADDRESSES_CONSIDERED = 100;
+
 /** A reference held only in specs, for rows written before migration 021. */
 function referenceOf(product: Product): string | null {
   for (const [key, value] of Object.entries(product.specs ?? {})) {
@@ -103,7 +111,7 @@ export function buildSearchTerm(product: Product): string {
 export async function discoverMatchesForProduct(
   product: Product,
   competitor: Competitor,
-  options: { runId?: number | null } = {},
+  options: { runId?: number | null; refusals?: Refusals } = {},
 ): Promise<DiscoveryOutcome> {
   const outcome: DiscoveryOutcome = {
     productId: product.id,
@@ -122,21 +130,20 @@ export async function discoverMatchesForProduct(
   let results: { url: string; title: string; price: number | null }[];
 
   if (mode === 'sitemap') {
-    const candidates = await findCandidateUrls(product, competitor, MAX_CANDIDATES);
-    outcome.candidatesFound = candidates.length;
+    const addresses = await findCandidateUrls(product, competitor, ADDRESSES_CONSIDERED);
+    outcome.candidatesFound = addresses.length;
 
-    if (candidates.length === 0) {
+    if (addresses.length === 0) {
       outcome.error = {
         kind: 'not_found',
         message:
-          `No cached ${competitor.display_name} URL resembles ${product.internal_sku}. ` +
-          'Either they do not list it, or their sitemap has not been harvested yet.',
+          `None of the pages ${competitor.display_name} lists has an address resembling ${product.internal_sku}.`,
       };
       return outcome;
     }
     // A sitemap gives a URL and nothing else, so there is no title to pre-score
     // on — the product page itself supplies everything.
-    results = candidates.map((candidate) => ({ url: candidate.url, title: '', price: null }));
+    results = addresses.map((candidate) => ({ url: candidate.url, title: '', price: null }));
   } else {
     const searchTerm = buildSearchTerm(product);
     const searchUrl = buildSearchUrl(competitor, searchTerm);
@@ -184,14 +191,25 @@ export async function discoverMatchesForProduct(
     // they must be opened to be assessed at all. Search results can be filtered
     // cheaply first, which keeps request volume down.
     .filter((entry) => mode === 'sitemap' || entry.preliminary.viable)
-    .sort((a, b) => b.preliminary.confidence - a.preliminary.confidence)
-    .slice(0, MAX_CANDIDATES);
+    .sort((a, b) => b.preliminary.confidence - a.preliminary.confidence);
+  const held = await pagesHeld(competitor.id, prescored.map((entry) => entry.result.url));
+  const candidates = [
+    ...prescored.filter((entry) => held.has(entry.result.url)),
+    ...prescored.filter((entry) => !held.has(entry.result.url)).slice(0, MAX_CANDIDATES),
+  ];
 
   let bestAttempt: { url: string; confidence: number; reason: string } | null = null;
+  // The first page that might have been it and could not be read.
+  let unopened: DiscoveryOutcome['error'];
+  const refusals = options.refusals ?? new Refusals();
   const budgetStart = Date.now();
   const trusted = await trustedReferenceFields(competitor.id);
 
-  for (const { result, preliminary } of prescored) {
+  for (const { result, preliminary } of candidates) {
+    const onFile = held.get(result.url);
+    // Read before, and it has gone or has no product on it.
+    if (onFile === null) continue;
+
     // A candidate is a guess, not yet evidence — retrying it against the
     // competitor's full retry policy (up to 3 attempts at a 30s timeout) burns
     // minutes on a URL that might not even be the right product. One attempt
@@ -205,55 +223,85 @@ export async function discoverMatchesForProduct(
     // *next* candidate from starting once the budget has passed; a candidate
     // already in flight runs out its own timeout, so the true worst case is
     // the budget plus one more request timeout, not a hard ceiling.
-    if (Date.now() - budgetStart > DISCOVERY_BUDGET_MS) {
+    if (!onFile && Date.now() - budgetStart > DISCOVERY_BUDGET_MS) {
       logger.warn(
         'discovery',
         `[${competitor.slug}] ${product.internal_sku}: stopped after ${DISCOVERY_BUDGET_MS}ms, ` +
           'skipping remaining candidates for this competitor',
       );
+      unopened ??= { kind: 'timeout', message: 'Their pages took too long to open to look at them all.' };
       break;
     }
 
-    let listing: CandidateListing = {
+    let listing: CandidateListing = onFile ?? {
       url: result.url,
       title: result.title,
       price: result.price,
     };
-    let opened = false;
-    let scored = preliminary;
+    let opened = onFile != null;
+    let scored = onFile ? scoreCandidate(product, onFile) : preliminary;
 
     // Open the product page for structured attributes and the EAN, which is what
     // lifts a candidate from a fuzzy name guess to a confident match.
-    try {
-      // maxAttempts: 1 applies to each leg — an unproven candidate is opened
-      // once over HTTP and, only if that HTML turns out to be unreadable, once
-      // through a browser. Retrying a guess is what made discovery take minutes.
-      const { page, listing: extracted } = await fetchAndExtract(competitor, result.url, {
-        maxAttempts: 1,
-      });
-      // Every page opened here is a page of their catalogue; keeping it means
-      // the next lookup of this product, or any other, needs no request.
-      await recordCatalogueListing(competitor.id, result.url, page, extracted).catch(() => undefined);
-      listing = {
-        url: page.finalUrl,
-        title: extracted.title ?? result.title,
-        ean: extracted.ean,
-        gtin: extracted.gtin,
-        mpn: extracted.mpn,
-        sku: extracted.sku,
-        brand: extracted.brand,
-        attributes: extracted.attributes,
-        price: extracted.price,
-      };
-      scored = scoreCandidate(product, listing);
-      opened = true;
-    } catch (err) {
-      logger.warn(
-        'discovery',
-        `could not open candidate ${result.url}: ${(err as Error).message} — scoring on search-result data only`,
-      );
+    if (!onFile) {
+      try {
+        // maxAttempts: 1 applies to each leg — an unproven candidate is opened
+        // once over HTTP and, only if that HTML turns out to be unreadable, once
+        // through a browser. Retrying a guess is what made discovery take minutes.
+        const { page, listing: extracted } = await fetchAndExtract(competitor, result.url, {
+          maxAttempts: 1,
+        });
+        // Every page opened here is a page of their catalogue; keeping it means
+        // the next lookup of this product, or any other, needs no request.
+        await recordCatalogueListing(competitor.id, result.url, page, extracted).catch(() => undefined);
+        listing = {
+          url: page.finalUrl,
+          title: extracted.title ?? result.title,
+          ean: extracted.ean,
+          gtin: extracted.gtin,
+          mpn: extracted.mpn,
+          sku: extracted.sku,
+          brand: extracted.brand,
+          attributes: extracted.attributes,
+          price: extracted.price,
+        };
+        scored = scoreCandidate(product, listing);
+        opened = true;
+        refusals.note(null);
+      } catch (err) {
+        const failure = err instanceof ScrapeError ? err : null;
+        const status = await recordCatalogueFailure(competitor.id, result.url, err).catch(() => 'error' as const);
+        refusals.note(err);
+        if (failure?.product) {
+          // It shows no price and does say what it is, which is all that is
+          // needed to tell whether it is ours.
+          listing = {
+            ...failure.product,
+            url: failure.url ?? result.url,
+            title: failure.product.title ?? result.title,
+            price: null,
+          };
+          scored = scoreCandidate(product, listing);
+          opened = true;
+        } else {
+          // One that has gone, or has no product on it, was not this product.
+          // One that would not open may have been.
+          if (status === 'error') {
+            unopened ??= {
+              kind: failure?.kind ?? 'unknown',
+              message: `A page that may be this product could not be opened: ${(err as Error).message}`,
+              blockCause: failure?.diagnosis?.cause ?? null,
+            };
+          }
+          logger.warn(
+            'discovery',
+            `could not open candidate ${result.url}: ${(err as Error).message} — scoring on search-result data only`,
+          );
+        }
+      }
     }
 
+    if (refusals.stopped) break;
     // A sitemap candidate that could not be opened has nothing behind it but a
     // URL guess, which is not evidence of a match.
     if (mode === 'sitemap' && !opened) continue;
@@ -319,7 +367,12 @@ export async function discoverMatchesForProduct(
     break;
   }
 
-  if (outcome.candidatesStored === 0) outcome.bestAttempt = bestAttempt;
+  if (outcome.candidatesStored === 0) {
+    outcome.bestAttempt = bestAttempt;
+    // Not found among the pages that opened, and not all of them did: that is
+    // not knowing, which must not be reported as "they do not sell it".
+    if (unopened) outcome.error = unopened;
+  }
 
   if (options.runId) {
     logger.debug('discovery', `run ${options.runId}: ${product.internal_sku} -> ${outcome.candidatesStored} candidate(s)`);

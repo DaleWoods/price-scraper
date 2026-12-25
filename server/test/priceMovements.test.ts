@@ -43,7 +43,7 @@ describe('price movements', { skip: !DATABASE_URL && 'DATABASE_URL not set' }, (
     const { rows: competitor } = await query<{ id: number }>(
       `INSERT INTO competitors (slug, display_name, base_url, search_url_pattern, brands, enabled, config)
        VALUES ($1, 'Movement Test Co', 'https://example.test', 'https://example.test/s?q={query}',
-               '{}', FALSE, '{}'::jsonb) RETURNING id`,
+               '{}', TRUE, '{}'::jsonb) RETURNING id`,
       [SLUG],
     );
     competitorId = competitor[0]!.id;

@@ -1,6 +1,5 @@
 import { useMemo, useRef, useState } from 'react';
 import { formatDateTime, formatMoney, type ProductHistoryEntry } from '../api';
-import { hueFor } from './CompetitorLogo';
 
 /**
  * Our price vs. each competitor's observed price, over time.
@@ -11,11 +10,19 @@ import { hueFor } from './CompetitorLogo';
  * So competitors get real lines; our price is a single dashed reference line,
  * not a fabricated series pretending it was always that price.
  *
- * Colors reuse `hueFor` from the competitor badges rather than a separate
- * palette — the same competitor should read as the same color everywhere in
- * the app, and inventing a second identity system for one chart would cost
- * more than it buys.
+ * A competitor's colour goes by its place in the table's columns, so it is the
+ * same on every product. It used to be worked out from its name, like the badge
+ * it has without a logo, and Beaverbrooks and Ernest Jones came out the same
+ * blue.
  */
+
+/**
+ * Measured to be told apart, by colour-blind readers too: the first three from
+ * one another, the rest from their neighbours, so the order matters. No red and
+ * no green, which mean cheaper and dearer everywhere else.
+ */
+const LINE_COLORS = ['#257de0', '#e08a00', '#8a2a8f', '#00a3b4', '#6a4ce2', '#ee7fac'];
+const colorAt = (place: number) => LINE_COLORS[place] ?? 'var(--text-muted)';
 
 const WIDTH = 640;
 const HEIGHT = 220;
@@ -52,10 +59,13 @@ function niceTicks(min: number, max: number, count = 4): number[] {
 
 export function PriceHistoryChart({
   history,
+  competitors,
   ourPrice,
   currency,
 }: {
   history: ProductHistoryEntry[];
+  /** Every competitor's slug, in the order of the table's columns. */
+  competitors: string[];
   ourPrice: number | null;
   currency: string;
 }) {
@@ -75,7 +85,7 @@ export function PriceHistoryChart({
           competitorId: entry.competitor_id,
           name: entry.competitor_name,
           slug: entry.competitor_slug,
-          color: `hsl(${hueFor(entry.competitor_slug)} 55% 42%)`,
+          color: colorAt(competitors.indexOf(entry.competitor_slug)),
           points: [],
         };
         byCompetitor.set(entry.competitor_id, s);
@@ -83,10 +93,9 @@ export function PriceHistoryChart({
       s.points.push({ t, price: entry.price });
     }
 
-    const series = [...byCompetitor.values()].map((s) => ({
-      ...s,
-      points: s.points.sort((a, b) => a.t - b.t),
-    }));
+    const series = [...byCompetitor.values()]
+      .map((s) => ({ ...s, points: s.points.sort((a, b) => a.t - b.t) }))
+      .sort((a, b) => competitors.indexOf(a.slug) - competitors.indexOf(b.slug));
 
     const allTimes = series.flatMap((s) => s.points.map((p) => p.t)).sort((a, b) => a - b);
 
@@ -99,7 +108,7 @@ export function PriceHistoryChart({
     const pad = Math.max((rawMax - rawMin) * 0.1, rawMax * 0.02, 1);
 
     return { series, allTimes, yMin: rawMin - pad, yMax: rawMax + pad };
-  }, [history, ourPrice]);
+  }, [history, competitors, ourPrice]);
 
   const tMin = allTimes[0] ?? Date.now() - 86_400_000;
   const tMax = allTimes[allTimes.length - 1] ?? Date.now();

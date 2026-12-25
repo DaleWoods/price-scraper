@@ -37,7 +37,7 @@ export async function startBatch(values: string[], fileName: string | null): Pro
   if (cleaned.length > MAX_BATCH) {
     throw new LookupError(
       `That file has ${cleaned.length.toLocaleString('en-GB')} values; the most one upload can check is ` +
-        `${MAX_BATCH.toLocaleString('en-GB')}. Everything we sell is already checked every night from the Google feeds.`,
+        `${MAX_BATCH.toLocaleString('en-GB')}. For everything we sell, use “Check every product now” instead.`,
     );
   }
 
@@ -59,9 +59,7 @@ export async function startBatch(values: string[], fileName: string | null): Pro
 
 async function processBatch(batchId: number, values: string[]): Promise<void> {
   // Everything we already hold, in one query for the whole list.
-  const productIds = new Set<number>();
-  const { productIds: held, unresolved: notHeld } = await resolveProducts(values);
-  held.forEach((id) => productIds.add(id));
+  const { byValue: found, unresolved: notHeld } = await resolveProducts(values);
   await query(`UPDATE lookup_batches SET processed = $2 WHERE id = $1`, [batchId, values.length - notHeld.length]);
 
   // The rest from our own website: a SKU directly, a reference through the
@@ -70,7 +68,6 @@ async function processBatch(batchId: number, values: string[]): Promise<void> {
   const unresolved: string[] = [];
   let reads = 0;
   for (const [index, value] of notHeld.entries()) {
-    let found = false;
     const isBarcode = /^[0-9]{12,14}$/.test(value.replace(/[\s-]/g, ''));
     if (!isBarcode && reads < MAX_OWN_READS) {
       try {
@@ -81,8 +78,7 @@ async function processBatch(batchId: number, values: string[]): Promise<void> {
           reads += 1;
           const own = await readOwnProductBySku(hit.sku, hit.fasciaCode);
           if (own) {
-            productIds.add(await saveOwnProduct(own, null));
-            found = true;
+            found.set(value, [await saveOwnProduct(own, null)]);
             break;
           }
         }
@@ -90,7 +86,7 @@ async function processBatch(batchId: number, values: string[]): Promise<void> {
         logger.warn('lookup', `batch ${batchId}: could not read ${value} from our site: ${(err as Error).message}`);
       }
     }
-    if (!found) unresolved.push(value);
+    if (!found.has(value)) unresolved.push(value);
     // After every value: each one here is a page read from our own site, a
     // second or two apiece, so the progress bar moves with each.
     await query(`UPDATE lookup_batches SET processed = $2 WHERE id = $1`, [
@@ -99,7 +95,8 @@ async function processBatch(batchId: number, values: string[]): Promise<void> {
     ]);
   }
 
-  const ids = [...productIds];
+  // In the order of the file, so that the answers can be read against it.
+  const ids = [...new Set(values.flatMap((value) => found.get(value) ?? []))];
   await query(
     `UPDATE lookup_batches SET processed = $2, product_ids = $3, unresolved = $4 WHERE id = $1`,
     [batchId, values.length, ids, unresolved],

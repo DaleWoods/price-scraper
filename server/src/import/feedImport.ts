@@ -1,5 +1,6 @@
 import { withTransaction } from '../db/pool.js';
 import { canonicalAttributeName } from '../matching/attributes.js';
+import { ownSiteFor } from '../ownSite/readOwnProduct.js';
 import { openTabular } from './parseTabular.js';
 
 /**
@@ -228,10 +229,26 @@ export async function importFeed(
     result.feedImportId = feedImportId;
 
 
+    // A feed replaces everything held for its site, so one loaded against the
+    // wrong site would wipe that site's range. Its links say whose it is.
+    let ownerKnown = false;
+    const refuseAnothersFeed = (): void => {
+      const owners = parsed.map((product) => ownSiteFor(product.link ?? '')).filter((site) => site !== null);
+      const others = owners.filter((site) => site.fasciaCode !== fascia.code);
+      if (others.length > owners.length / 2) {
+        throw new Error(
+          `This is the ${others[0]!.name} feed, not ${fascia.name}: its links go to ${others[0]!.name}. ` +
+            'Nothing has been changed.',
+        );
+      }
+      ownerKnown = owners.length > 0;
+    };
+
     // Written in batches as the file streams in, rather than all at the end:
     // holding every row of a 388 MB feed until the end is what would not fit.
     const flush = async (): Promise<void> => {
       if (parsed.length === 0) return;
+      if (!ownerKnown) refuseAnothersFeed();
       // The same SKU twice in one batch cannot be upserted in one statement.
       const batch = [...new Map(parsed.map((product) => [product.sku, product])).values()];
       parsed.length = 0;
@@ -273,6 +290,10 @@ export async function importFeed(
              category        = EXCLUDED.category,
              our_product_url = EXCLUDED.our_product_url,
              specs           = products.specs || EXCLUDED.specs,
+             -- Looked up or typed in before a feed mentioned it: from here on
+             -- the feed speaks for it, or its price would outlive the feed
+             -- saying it is out of stock.
+             source          = 'feed',
              updated_at      = now()
            RETURNING id, internal_sku, (xmax <> 0) AS existed`,
           values,

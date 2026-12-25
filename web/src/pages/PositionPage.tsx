@@ -3,108 +3,113 @@ import {
   api,
   ApiError,
   formatMoney,
-  type Fascia,
-  type PositionAnalysis,
+  relativeTime,
   type BasisSplit,
   type CoverageGapReport,
+  type Fascia,
+  type PositionAnalysis,
   type PositionBreakdown,
   type PositionTrendPoint,
   type StockOpportunity,
 } from '../api';
 import { Alert, Card, EmptyState, Stat, TableSkeleton } from '../components/ui';
 import { EvidenceStrip } from '../components/EvidenceStrip';
+import { STANDING_HELP, STANDING_WORDS } from '../standing';
 
 /**
- * Where we sit in the market, in aggregate.
+ * Our prices against competitors' across a whole range, added up.
  *
- * Price comparison and What moved are per product — the right unit for someone
- * about to change a price. This is the unit for deciding a range or going into
- * a supplier conversation: not "this watch is £40 dearer" but "we are above the
- * market on three quarters of TAG Heuer, and it has been getting worse".
+ * All products and What moved go product by product. This is the same figures
+ * by brand, category and competitor. It says where things stand and stops
+ * there: what to do about any of it is not for the app to say.
  */
 
-/** A proportional bar: cheaper / level / dearer, left to right. */
-function PositionBar({ row }: { row: PositionBreakdown }) {
-  if (row.compared === 0) return <span className="muted">—</span>;
-  const pct = (n: number) => `${(n / row.compared) * 100}%`;
+const share = (part: number, whole: number) => (whole === 0 ? 0 : (part / whole) * 100);
 
+/**
+ * Who is cheaper, and by what share of our price, in words rather than a plus
+ * or a minus. Only the percentage: the middle gap in pounds and the middle gap
+ * as a percentage are usually two different products, and side by side they
+ * could name opposite sides as the cheaper one.
+ */
+function Gap({ pct }: { pct: number | null }) {
+  if (pct == null) return <span className="muted">—</span>;
+  if (Math.abs(pct) < 0.05) return <span className="muted">{STANDING_WORDS.equal}</span>;
+  return (
+    <>
+      <span className="price">{Math.abs(pct).toFixed(1)}%</span>
+      <div className="cell-secondary xs">{pct > 0 ? STANDING_WORDS.higher : STANDING_WORDS.lower}</div>
+    </>
+  );
+}
+
+/** How the products divide, in the order they are always listed in. */
+function PositionBar({ row }: { row: Pick<PositionBreakdown, 'compared' | 'lower' | 'equal' | 'higher'> }) {
   return (
     <div
       className="position-bar"
-      title={`${row.lower} cheaper · ${row.equal} level · ${row.higher} dearer`}
+      role="img"
+      aria-label={`${STANDING_WORDS.higher}: ${row.higher}. ${STANDING_WORDS.equal}: ${row.equal}. ${STANDING_WORDS.lower}: ${row.lower}.`}
+      title={`${STANDING_WORDS.higher}: ${row.higher} · ${STANDING_WORDS.equal}: ${row.equal} · ${STANDING_WORDS.lower}: ${row.lower}`}
     >
-      <span className="position-bar__seg position-bar__seg--lower" style={{ width: pct(row.lower) }} />
-      <span className="position-bar__seg position-bar__seg--equal" style={{ width: pct(row.equal) }} />
-      <span className="position-bar__seg position-bar__seg--higher" style={{ width: pct(row.higher) }} />
+      {(['higher', 'equal', 'lower'] as const).map((side) => (
+        <span key={side} className={`position-bar__seg position-bar__seg--${side}`} style={{ width: `${share(row[side], row.compared)}%` }} />
+      ))}
     </div>
   );
 }
 
-function BreakdownTable({
-  rows,
-  label,
-  empty,
-}: {
-  rows: PositionBreakdown[];
-  label: string;
-  empty: string;
-}) {
+function BreakdownTable({ rows, label }: { rows: PositionBreakdown[]; label: string }) {
   if (rows.length === 0) {
-    return <EmptyState mark="—" title={`No ${label.toLowerCase()} to compare yet`} body={empty} />;
+    return (
+      <EmptyState
+        mark="—"
+        title="Nothing to compare yet"
+        body={`Each ${label.toLowerCase()} appears here once one of its products has a competitor price.`}
+      />
+    );
   }
-
   return (
     <div className="table-wrap">
-      <table className="table">
+      <table className="table table--figures">
         <thead>
           <tr>
             <th>{label}</th>
-            <th className="num">Compared</th>
-            <th style={{ minWidth: 160 }}>Cheaper · level · dearer</th>
-            <th className="num">They beat us</th>
-            <th className="num">Typical gap</th>
-            <th className="num">Widest gap</th>
+            <th className="num">Products compared</th>
+            <th style={{ width: 180 }} />
+            <th className="num">{STANDING_WORDS.higher}</th>
+            <th className="num">{STANDING_WORDS.equal}</th>
+            <th className="num">{STANDING_WORDS.lower}</th>
+            <th className="num" title={TYPICAL_GAP}>
+              Typical gap
+            </th>
+            <th className="num" style={{ width: 150 }}>
+              Most they're cheaper by
+            </th>
           </tr>
         </thead>
         <tbody>
           {rows.map((row) => (
             <tr key={row.key}>
               <td className="cell-primary">{row.key}</td>
-              <td className="num muted">{row.compared.toLocaleString()}</td>
+              <td className="num">{row.compared.toLocaleString('en-GB')}</td>
               <td>
                 <PositionBar row={row} />
               </td>
+              {[row.higher, row.equal, row.lower].map((count, index) => (
+                <td key={index} className="num">
+                  {share(count, row.compared).toFixed(0)}%
+                </td>
+              ))}
               <td className="num">
-                <span
-                  className={`badge ${
-                    row.higherPct >= 50 ? 'badge--higher' : row.higherPct >= 25 ? 'badge--warn' : 'badge--lower'
-                  }`}
-                >
-                  {row.higherPct.toFixed(1)}%
-                </span>
-              </td>
-              <td className="num price">
-                {row.medianGapAbs == null ? (
-                  '—'
-                ) : (
-                  <span className={row.medianGapAbs > 0 ? 'price--higher' : 'price--lower'}>
-                    {row.medianGapAbs > 0 ? '+' : ''}
-                    {formatMoney(row.medianGapAbs)}
-                    {row.medianGapPct != null && (
-                      <div className="cell-secondary xs">
-                        {row.medianGapPct > 0 ? '+' : ''}
-                        {row.medianGapPct.toFixed(1)}%
-                      </div>
-                    )}
-                  </span>
-                )}
+                <Gap pct={row.medianGapPct} />
               </td>
               <td className="num">
-                {row.worstGapAbs == null || row.worstGapAbs <= 0 ? (
+                {row.worstGapAbs == null || row.worstGapAbs <= 0.005 ? (
                   <span className="muted">—</span>
                 ) : (
                   <>
-                    <span className="price price--higher">+{formatMoney(row.worstGapAbs)}</span>
+                    <span className="price">{formatMoney(row.worstGapAbs)}</span>
                     <div className="cell-secondary mono xs">{row.worstGapSku}</div>
                   </>
                 )}
@@ -117,15 +122,13 @@ function BreakdownTable({
   );
 }
 
-/** A plain bar chart of "how much of the range they beat us on", week by week. */
+const TYPICAL_GAP = 'The middle one, as a share of our price: half the products are above it and half below.';
+
+/** The share of products a competitor is cheaper on, week by week. */
 function TrendChart({ trend }: { trend: PositionTrendPoint[] }) {
   const points = trend.filter((point) => point.compared > 0);
   if (points.length < 2) {
-    return (
-      <p className="small muted">
-        Not enough weeks of data to show a trend yet. This fills in as the nightly job runs.
-      </p>
-    );
+    return <p className="small muted">This needs prices from at least two different weeks.</p>;
   }
 
   // A fixed 0–100 axis, not one scaled to the data. Scaling to the maximum
@@ -134,127 +137,95 @@ function TrendChart({ trend }: { trend: PositionTrendPoint[] }) {
   // percentage chart the bar height should mean the percentage.
   return (
     <div className="trend">
-      {points.map((point) => (
-        <div key={point.weekStart} className="trend__col" title={`${point.compared} products compared`}>
-          <div className="trend__bar-wrap">
-            <div
-              className="trend__bar"
-              style={{ height: `${point.higherPct}%` }}
-              aria-label={`${point.higherPct}% beaten in the week of ${point.weekStart}`}
-            />
+      {points.map((point) => {
+        const week = new Date(`${point.weekStart}T00:00:00`).toLocaleDateString('en-GB', { day: 'numeric', month: 'short' });
+        return (
+          <div
+            key={point.weekStart}
+            className="trend__col"
+            title={`Week of ${week}: they were cheaper on ${point.higher.toLocaleString('en-GB')} of ${point.compared.toLocaleString('en-GB')} products compared`}
+          >
+            <div className="trend__bar-wrap">
+              <div className="trend__bar" style={{ height: `${point.higherPct}%` }} />
+            </div>
+            <div className="trend__value">{point.higherPct.toFixed(0)}%</div>
+            <div className="trend__label">{week}</div>
           </div>
-          <div className="trend__value">{point.higherPct.toFixed(0)}%</div>
-          <div className="trend__label">{point.weekStart.slice(5)}</div>
-        </div>
-      ))}
+        );
+      })}
     </div>
   );
 }
 
-/** How each comparison basis reads, and what it means for the headline. */
-const BASIS_COPY: Record<string, { label: string; note: string; tone: string }> = {
-  like_for_like: {
-    label: 'Like for like',
-    note: 'Neither side on promotion — the position you actually hold.',
-    tone: 'badge--lower',
-  },
-  ours_promotional: {
-    label: 'We are on promotion',
-    note: 'Any advantage here reverses when the sale ends.',
-    tone: 'badge--warn',
-  },
-  theirs_promotional: {
-    label: 'They are on promotion',
-    note: 'They are discounting; your regular-price position may be fine.',
-    tone: 'badge--warn',
-  },
-  both_promotional: {
-    label: 'Both on promotion',
-    note: 'A promotional skirmish rather than a standing position.',
-    tone: 'badge--neutral',
-  },
-};
+const SALE_ROWS: { basis: BasisSplit['basis']; label: string }[] = [
+  { basis: 'like_for_like', label: 'Neither of us has it on sale' },
+  { basis: 'ours_promotional', label: 'Only we have it on sale' },
+  { basis: 'theirs_promotional', label: 'Only they have it on sale' },
+  { basis: 'both_promotional', label: 'Both of us have it on sale' },
+];
 
-/**
- * The position split by who was on promotion.
- *
- * The figure that decides whether the headline can be trusted. A range looking
- * healthy because we are mid-sale against competitors at full price is in a
- * temporary position, not a good one, and it reverts the week the promotion
- * ends.
- */
-function BasisTable({ rows }: { rows: BasisSplit[] }) {
+/** The same products, by whose price is a sale price. The rows add up to every product compared. */
+function SaleTable({ rows }: { rows: BasisSplit[] }) {
   const total = rows.reduce((sum, row) => sum + row.compared, 0);
-  if (total === 0) {
-    return <p className="small muted">No comparisons yet.</p>;
-  }
-
-  const ordered = ['like_for_like', 'ours_promotional', 'theirs_promotional', 'both_promotional']
-    .map((basis) => rows.find((row) => row.basis === basis))
-    .filter((row): row is BasisSplit => row != null && row.compared > 0);
-
+  if (total === 0) return <EmptyState mark="—" title="Nothing to compare yet" />;
   return (
     <div className="table-wrap">
-      <table className="table">
+      <table className="table table--figures">
         <thead>
           <tr>
-            <th>Basis</th>
-            <th className="num">Products</th>
-            <th className="num">Share</th>
-            <th className="num">They beat us</th>
-            <th>What it means</th>
+            <th style={{ minWidth: 150 }}>Whose price is a sale price</th>
+            <th className="num">Products compared</th>
+            <th style={{ width: 180 }} />
+            <th className="num">{STANDING_WORDS.higher}</th>
+            <th className="num">{STANDING_WORDS.equal}</th>
+            <th className="num">{STANDING_WORDS.lower}</th>
           </tr>
         </thead>
         <tbody>
-          {ordered.map((row) => (
-            <tr key={row.basis}>
-              <td>
-                <span className={`badge ${BASIS_COPY[row.basis]?.tone ?? 'badge--neutral'}`}>
-                  {BASIS_COPY[row.basis]?.label ?? row.basis}
-                </span>
-              </td>
-              <td className="num muted">{row.compared.toLocaleString()}</td>
-              <td className="num">{((row.compared / total) * 100).toFixed(0)}%</td>
-              <td className="num">
-                <span className={`badge ${row.higherPct >= 50 ? 'badge--higher' : 'badge--lower'}`}>
-                  {row.higherPct.toFixed(1)}%
-                </span>
-              </td>
-              <td className="xs muted">{BASIS_COPY[row.basis]?.note}</td>
-            </tr>
-          ))}
+          {SALE_ROWS.map(({ basis, label }) => {
+            const row = rows.find((entry) => entry.basis === basis);
+            if (!row || row.compared === 0) return null;
+            return (
+              <tr key={basis}>
+                <td className="cell-primary">{label}</td>
+                <td className="num">{row.compared.toLocaleString('en-GB')}</td>
+                <td>
+                  <PositionBar row={row} />
+                </td>
+                {[row.higher, row.equal, row.lower].map((count, index) => (
+                  <td key={index} className="num">
+                    {share(count, row.compared).toFixed(0)}%
+                  </td>
+                ))}
+              </tr>
+            );
+          })}
         </tbody>
       </table>
     </div>
   );
 }
 
-/** Live products nothing has compared yet, newest first. */
-const GAP_REASON: Record<string, { label: string; tone: string; fix: string }> = {
-  never_discovered: {
-    label: 'Never looked for',
-    tone: 'badge--higher',
-    fix: 'No discovery run has reached it yet.',
-  },
-  awaiting_review: {
-    label: 'Awaiting review',
-    tone: 'badge--warn',
-    fix: 'Candidates found — confirm or reject them on Match review.',
-  },
-  matched_but_unpriced: {
-    label: 'Matched, no price yet',
-    tone: 'badge--neutral',
-    fix: 'A match is confirmed; the next scan should price it.',
-  },
-};
+function ProductCell({ name, sku, brand }: { name: string; sku: string; brand?: string }) {
+  return (
+    <td>
+      <div className="cell-primary truncate" style={{ maxWidth: 320 }} title={name}>
+        {name}
+      </div>
+      <div className="cell-secondary xs">
+        {brand && `${brand} · `}
+        <span className="mono">{sku}</span>
+      </div>
+    </td>
+  );
+}
 
 export function PositionPage() {
   const [fascias, setFascias] = useState<Fascia[]>([]);
   const [fascia, setFascia] = useState('');
   const [analysis, setAnalysis] = useState<PositionAnalysis | null>(null);
   const [gaps, setGaps] = useState<CoverageGapReport | null>(null);
-  const [opportunities, setOpportunities] = useState<StockOpportunity[]>([]);
-  const [loading, setLoading] = useState(true);
+  const [soldOut, setSoldOut] = useState<{ total: number; opportunities: StockOpportunity[] } | null>(null);
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
@@ -264,285 +235,191 @@ export function PositionPage() {
         setFascias(loaded);
         setFascia((current) => current || loaded[0]?.code || '');
       } catch {
-        // The page still renders; it just cannot offer a site to choose.
+        setError('Could not load our sites. Try reloading the page.');
       }
     })();
   }, []);
 
-  const load = useCallback(async () => {
-    if (!fascia) return;
-    setLoading(true);
+  const load = useCallback(async (site: string, isCurrent: () => boolean) => {
+    setAnalysis(null);
+    setGaps(null);
+    setSoldOut(null);
     setError(null);
     try {
       const [position, coverage, stock] = await Promise.all([
-        api.position(fascia),
-        api.coverageGaps(fascia),
-        api.stockOpportunities(fascia),
+        api.position(site),
+        api.coverageGaps(site),
+        api.stockOpportunities(site),
       ]);
+      if (!isCurrent()) return;
       setAnalysis(position);
       setGaps(coverage);
-      setOpportunities(stock.opportunities);
+      setSoldOut(stock);
     } catch (err) {
-      setError(err instanceof ApiError ? err.message : 'Could not build the analysis');
-    } finally {
-      setLoading(false);
+      if (isCurrent()) setError(err instanceof ApiError ? err.message : 'Could not work out the figures');
     }
-  }, [fascia]);
+  }, []);
 
   useEffect(() => {
-    void load();
-  }, [load]);
+    if (!fascia) return;
+    let current = true;
+    void load(fascia, () => current);
+    return () => {
+      current = false;
+    };
+  }, [fascia, load]);
 
   const overall = analysis?.overall;
-  const coverage =
-    analysis && overall
-      ? overall.compared + analysis.uncovered === 0
-        ? 0
-        : Math.round((overall.compared / (overall.compared + analysis.uncovered)) * 100)
-      : 0;
+  const loading = !analysis && !error;
+  const percent = (count: number | undefined) =>
+    overall && count != null ? `${share(count, overall.compared).toFixed(0)}%` : '—';
+  const products = (count: number | undefined) =>
+    count == null ? undefined : `${count.toLocaleString('en-GB')} product${count === 1 ? '' : 's'}`;
 
   return (
     <div className="page">
       <p className="page__intro">
-        Where we sit across the range, rather than product by product. Every figure is measured
-        against the <strong>cheapest in-stock competitor</strong> for each product, at the site you
-        pick. <strong>Dearer</strong> is the share where someone beats us on price — the number to
-        argue with.
+        Our prices against theirs across the whole range of one of our sites, by brand, category and competitor. Each
+        product is compared with the cheapest competitor that has it in stock.
       </p>
+
+      <div className="row">
+        <label className="label" htmlFor="position-site">
+          Our site
+        </label>
+        <select id="position-site" className="select" value={fascia} onChange={(event) => setFascia(event.target.value)}>
+          {fascias.map((entry) => (
+            <option key={entry.code} value={entry.code}>
+              {entry.name}
+            </option>
+          ))}
+        </select>
+      </div>
 
       <EvidenceStrip fascia={fascia} />
 
       {error && (
-        <Alert tone="danger" title="Could not build the analysis">
+        <Alert tone="danger" title="Could not work out the figures">
           {error}
         </Alert>
       )}
 
-      {overall && (
+      {!error && (
         <div className="stat-grid">
-          <Stat label="Products compared" value={overall.compared.toLocaleString()} tone="info" icon="◼" />
-          <Stat
-            label="We are cheaper"
-            value={`${overall.compared ? ((overall.lower / overall.compared) * 100).toFixed(0) : 0}%`}
-            tone="lower"
-            icon="▼"
-          />
-          <Stat
-            label="Level"
-            value={`${overall.compared ? ((overall.equal / overall.compared) * 100).toFixed(0) : 0}%`}
-            tone="equal"
-            icon="="
-          />
-          <Stat
-            label="They are cheaper"
-            value={`${overall.higherPct.toFixed(0)}%`}
-            tone={overall.higherPct >= 50 ? 'higher' : 'accent'}
-            icon="▲"
-          />
-          <Stat
-            label="Typical gap"
-            value={overall.medianGapAbs == null ? '—' : formatMoney(overall.medianGapAbs)}
-            tone={overall.medianGapAbs != null && overall.medianGapAbs > 0 ? 'higher' : 'lower'}
-            icon="↔"
-          />
-          <Stat
-            label="Range covered"
-            value={`${coverage}%`}
-            tone={coverage >= 50 ? 'lower' : 'accent'}
-            icon="◎"
-            meta={`${analysis!.uncovered.toLocaleString()} with no competitor price`}
-          />
+          <Stat label="Products compared" value={overall ? overall.compared.toLocaleString('en-GB') : '—'} tone="info" icon="◼" />
+          <Stat label={STANDING_WORDS.higher} value={percent(overall?.higher)} meta={products(overall?.higher)} tone="higher" icon="▼" />
+          <Stat label={STANDING_WORDS.equal} value={percent(overall?.equal)} meta={products(overall?.equal)} tone="equal" icon="=" />
+          <Stat label={STANDING_WORDS.lower} value={percent(overall?.lower)} meta={products(overall?.lower)} tone="lower" icon="▲" />
         </div>
       )}
 
-      {analysis && analysis.uncovered > analysis.overall.compared && (
-        <Alert tone="warn" title="Most of the range has no competitor price yet">
-          Every percentage above describes only the {analysis.overall.compared.toLocaleString()}{' '}
-          products we can actually compare. The other {analysis.uncovered.toLocaleString()} are not
-          ties — nobody has priced them. Treat the shape as indicative until coverage improves.
-        </Alert>
-      )}
-
-      {opportunities.length > 0 && (
-        <Card
-          title="Cheaper elsewhere, but nobody can buy it"
-          subtitle={`${opportunities.length} product(s) where the only rival beating us is out of stock`}
-          bodyless
-        >
-          <p className="small muted" style={{ padding: 'var(--sp-3) var(--sp-4) 0' }}>
-            For as long as this lasts there is no cheaper <em>buyable</em> alternative — an argument
-            for holding a price rather than following one down. Products where someone in stock
-            already beats us are left out: the window only exists while nobody can fulfil.
-          </p>
-          <div className="table-wrap">
-            <table className="table">
-              <thead>
-                <tr>
-                  <th>Product</th>
-                  <th>Unavailable at</th>
-                  <th className="num">Their price</th>
-                  <th className="num">Ours</th>
-                  <th className="num">Gap</th>
-                </tr>
-              </thead>
-              <tbody>
-                {opportunities.slice(0, 25).map((entry) => (
-                  <tr key={entry.productId}>
-                    <td>
-                      <div className="cell-primary truncate" style={{ maxWidth: 280 }}>
-                        {entry.productName}
-                      </div>
-                      <div className="cell-secondary mono">{entry.internalSku}</div>
-                    </td>
-                    <td className="nowrap">{entry.competitorName}</td>
-                    <td className="num price muted">{formatMoney(entry.theirPrice)}</td>
-                    <td className="num price">{formatMoney(entry.ourPrice)}</td>
-                    <td className="num">
-                      <span className="badge badge--lower">
-                        +{formatMoney(entry.gapAbs)} ({entry.gapPct.toFixed(1)}%)
-                      </span>
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-        </Card>
-      )}
-
-      <Card
-        title="Is the position real, or a promotion?"
-        subtitle="The same comparison, split by who was discounting at the time"
-      >
-        {loading ? <TableSkeleton columns={5} /> : <BasisTable rows={analysis?.byBasis ?? []} />}
-      </Card>
-
-      {gaps && gaps.total > 0 && (
-        <Card
-          title="New lines nothing has compared yet"
-          subtitle={`${gaps.total.toLocaleString()} live product(s) with no competitor price — ${gaps.newlyAdded} added in the last ${gaps.windowDays} days`}
-          bodyless
-        >
-          <div className="table-wrap">
-            <table className="table">
-              <thead>
-                <tr>
-                  <th>Product</th>
-                  <th>Brand</th>
-                  <th className="num">Our price</th>
-                  <th className="num">Live for</th>
-                  <th>Why</th>
-                </tr>
-              </thead>
-              <tbody>
-                {gaps.gaps.slice(0, 25).map((gap) => (
-                  <tr key={gap.productId}>
-                    <td>
-                      <div className="cell-primary truncate" style={{ maxWidth: 280 }}>
-                        {gap.productName}
-                      </div>
-                      <div className="cell-secondary mono">
-                        {gap.internalSku}
-                        {gap.eanMpn && ` · ${gap.eanMpn}`}
-                      </div>
-                    </td>
-                    <td className="nowrap">{gap.brand}</td>
-                    <td className="num price">
-                      {gap.ourPrice == null ? '—' : formatMoney(gap.ourPrice)}
-                    </td>
-                    <td className="num muted xs nowrap">
-                      {gap.ageDays === 0 ? 'today' : `${gap.ageDays}d`}
-                    </td>
-                    <td className="xs">
-                      <span className={`badge ${GAP_REASON[gap.reason]?.tone ?? 'badge--neutral'}`}>
-                        {GAP_REASON[gap.reason]?.label ?? gap.reason}
-                      </span>
-                      <div className="cell-secondary">{GAP_REASON[gap.reason]?.fix}</div>
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-          {gaps.gaps.length > 25 && (
-            <p className="small muted" style={{ padding: 'var(--sp-3)' }}>
-              Showing the 25 newest of {gaps.total.toLocaleString()}. Discovery runs reach uncovered
-              products first, so this list drains on its own as the nightly job works through it.
-            </p>
-          )}
-        </Card>
-      )}
-
-      <Card
-        title="How it has moved"
-        subtitle="Share of the compared range where a competitor beats us, by week"
-      >
-        {loading ? <TableSkeleton columns={3} /> : <TrendChart trend={analysis?.trend ?? []} />}
-        <p className="small muted" style={{ marginTop: 'var(--sp-3)' }}>
-          Reconstructed from what we observed each week. Our own price history only begins from when
-          we started keeping it, so the earliest weeks assume our current price applied then — right
-          for most products, since prices rarely move week to week, but it understates how much our
-          own side was moving back then.
-        </p>
-      </Card>
-
-      <Card
-        title="By brand"
-        subtitle="Where the position is worth arguing about"
-        actions={
-          <select
-            className="select"
-            value={fascia}
-            onChange={(event) => setFascia(event.target.value)}
-            aria-label="Our site"
-          >
-            {fascias.map((entry) => (
-              <option key={entry.code} value={entry.code}>
-                {entry.name}
-              </option>
-            ))}
-          </select>
-        }
-        bodyless
-      >
-        {loading ? (
-          <TableSkeleton columns={6} />
-        ) : (
-          <BreakdownTable
-            rows={analysis?.byBrand ?? []}
-            label="Brand"
-            empty="Confirm some matches and run a scan — brands appear here once their products have a competitor price."
-          />
-        )}
+      <Card title="By brand" bodyless>
+        {loading ? <TableSkeleton columns={6} /> : <BreakdownTable rows={analysis?.byBrand ?? []} label="Brand" />}
       </Card>
 
       <Card title="By category" bodyless>
-        {loading ? (
-          <TableSkeleton columns={6} />
-        ) : (
-          <BreakdownTable
-            rows={analysis?.byCategory ?? []}
-            label="Category"
-            empty="Categories appear here once their products have a competitor price."
-          />
-        )}
+        {loading ? <TableSkeleton columns={6} /> : <BreakdownTable rows={analysis?.byCategory ?? []} label="Category" />}
       </Card>
 
       <Card
         title="By competitor"
-        subtitle="How each retailer prices against us across everything we both sell"
+        subtitle="Every product we both have in stock, not only the ones where they are the cheapest"
         bodyless
       >
         {loading ? (
           <TableSkeleton columns={6} />
         ) : (
-          <BreakdownTable
-            rows={analysis?.byCompetitor ?? []}
-            label="Competitor"
-            empty="Each competitor appears here once we have prices from them."
-          />
+          <BreakdownTable rows={analysis?.byCompetitor ?? []} label="Competitor" />
         )}
       </Card>
+
+      <Card title="Sale prices" subtitle="The same products, by whose price is a sale price" bodyless>
+        {loading ? <TableSkeleton columns={5} /> : <SaleTable rows={analysis?.byBasis ?? []} />}
+      </Card>
+
+      <Card title="Week by week" subtitle="The share of products compared where a competitor was cheaper than us at the end of each week">
+        {loading ? <TableSkeleton columns={3} /> : <TrendChart trend={analysis?.trend ?? []} />}
+        <p className="small muted" style={{ marginTop: 'var(--sp-3)' }}>
+          For weeks before the app began keeping our own past prices, today's price is used.
+        </p>
+      </Card>
+
+      {soldOut && soldOut.total > 0 && (
+        <Card
+          title="Cheaper at a competitor, but out of stock there"
+          subtitle={`${soldOut.total.toLocaleString('en-GB')} product${soldOut.total === 1 ? '' : 's'}. No competitor with it in stock charges less than we do`}
+          bodyless
+        >
+          <div className="table-wrap">
+            <table className="table">
+              <thead>
+                <tr>
+                  <th>Product</th>
+                  <th className="num">Our price</th>
+                  <th>Out of stock at</th>
+                  <th className="num">Their price</th>
+                  <th className="num">Gap</th>
+                  <th className="num">Seen</th>
+                </tr>
+              </thead>
+              <tbody>
+                {soldOut.opportunities.map((entry) => (
+                  <tr key={entry.productId}>
+                    <ProductCell name={entry.productName} sku={entry.internalSku} brand={entry.brand} />
+                    <td className="num price">{formatMoney(entry.ourPrice)}</td>
+                    <td className="nowrap">{entry.competitorName}</td>
+                    <td className="num price">{formatMoney(entry.theirPrice)}</td>
+                    <td className="num">
+                      {formatMoney(entry.gapAbs)} <span className="muted">({entry.gapPct.toFixed(1)}%)</span>
+                    </td>
+                    <td className="num muted xs nowrap">{relativeTime(entry.observedAt)}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+          {soldOut.total > soldOut.opportunities.length && (
+            <p className="card-note small muted">The {soldOut.opportunities.length} widest gaps are listed.</p>
+          )}
+        </Card>
+      )}
+
+      {gaps && gaps.total > 0 && (
+        <Card
+          title="Products with no competitor price"
+          subtitle={`${gaps.total.toLocaleString('en-GB')} of the products we price, ${gaps.newlyAdded.toLocaleString('en-GB')} of them new in the last ${gaps.windowDays} days`}
+          bodyless
+        >
+          <div className="table-wrap">
+            <table className="table">
+              <thead>
+                <tr>
+                  <th>Product</th>
+                  <th className="num">Our price</th>
+                  <th>Why there is none</th>
+                  <th className="num">First in our feed</th>
+                </tr>
+              </thead>
+              <tbody>
+                {gaps.gaps.map((gap) => (
+                  <tr key={gap.productId}>
+                    <ProductCell name={gap.productName} sku={gap.internalSku} brand={gap.brand} />
+                    <td className="num price">{formatMoney(gap.ourPrice)}</td>
+                    <td title={STANDING_HELP[gap.standing]}>{STANDING_WORDS[gap.standing]}</td>
+                    <td className="num muted xs nowrap">{relativeTime(gap.firstSeenAt)}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+          {gaps.total > gaps.gaps.length && (
+            <p className="card-note small muted">
+              The {gaps.gaps.length} newest are listed. All products has the rest, under {STANDING_WORDS.not_checked},{' '}
+              {STANDING_WORDS.not_sold} and {STANDING_WORDS.listed}.
+            </p>
+          )}
+        </Card>
+      )}
     </div>
   );
 }

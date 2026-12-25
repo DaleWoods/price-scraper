@@ -50,9 +50,11 @@ for problems that have actually happened, with the real numbers.
   price history the app exists to collect. A *person* asking to delete a product
   does delete it — that is how test data gets cleared — but nothing automatic
   may.
-- **`products.source` is `feed` or `manual`.** A manual product was typed in on
-  Scrape runs to test with, so feed delisting skips it: no feed will ever mention
-  it, and applying the feed's authority would delete the fixture mid-test.
+- **`products.source` is `feed` or `manual`.** A manual product was looked up on
+  Check prices or typed in on Check history. Feed delisting skips it, since the
+  feed has never heard of it. The first feed that does mention it takes it over
+  (`source` becomes `feed`), or its price would outlive the feed saying it is
+  out of stock.
 - **Every competitor disallows `/search`** in robots.txt. Discovery reads the
   sitemaps they publish for crawlers instead. Fetches are always checked against
   robots.txt first, and a site that actively blocks us is a source to drop, not
@@ -75,27 +77,25 @@ for problems that have actually happened, with the real numbers.
   so testing one SKU against "all enabled" meant walking every competitor's
   full sitemap tree first — a run that should answer one question in seconds
   took minutes and read as hung. `runner.ts` now skips the harvest when
-  `productId` is set and something is already cached for that competitor,
-  unless `forceHarvest` is passed. A full run (no product named) always
+  products are named and a list of their pages less than a week old is held
+  (`PAGE_LIST_REUSED_DAYS`, `competitors.pages_listed_at`), unless `forceHarvest`
+  is passed. Older than that it is read again: pages missing from an old list
+  would be reported as "Not sold here". A full run (no product named) always
   harvests fresh — that is what keeps the cache current for everyone else, so
   do not extend the skip to that path.
 - **A discovery candidate is opened once, not retried, and the whole
   competitor has a time budget.** This followed a real production incident:
   a single-product run took 8+ minutes and Render restarted the app because
   its health check (`GET /api/health`, `await query('SELECT 1')`) stopped
-  getting answered — likely Chromium contending for CPU on a small instance
-  while discovery burned through three candidates × three retries × a 30s
-  timeout, per competitor. `fetchPage` now takes an optional `maxAttempts`
-  (see `FetchPageOptions`); `discovery.ts` passes `{ maxAttempts: 1 }` for
-  every candidate it opens, because an unproven URL guess doesn't deserve the
-  same retry budget as a confirmed match's price re-check (which still uses
-  the competitor's configured retry policy — do not change that call).
-  `discovery.ts` also tracks `DISCOVERY_BUDGET_MS` (60s) across the candidate
-  loop; it only stops the *next* candidate from starting, so the true worst
-  case is the budget plus one more in-flight request timeout, not a hard
-  ceiling — don't describe it as one. Verified against stand-in competitors:
-  three unresponsive candidates went from ~369s observed in production down
-  to ~64s with these two changes together.
+  getting answered. `fetchPage` takes an optional `maxAttempts` (see
+  `FetchPageOptions`); `discovery.ts` passes `{ maxAttempts: 1 }` for every
+  candidate it opens, because an unproven URL guess doesn't deserve the same
+  retry budget as a confirmed match's price re-check (which still uses the
+  competitor's configured retry policy — do not change that call). At most
+  `MAX_CANDIDATES` (25) unread pages are opened for a product, and
+  `DISCOVERY_BUDGET_MS` (150 s) only stops the *next* candidate from starting,
+  so the true worst case is the budget plus one more in-flight request timeout.
+  Pages already held (`pagesHeld`) are scored from the store and never opened.
 - **A non-JSON API response must never be shown to the user verbatim.**
   `web/src/api.ts`'s `request()` used to fall back to `{ error: text }` when
   a response failed to parse as JSON — which meant a platform's own error
@@ -117,25 +117,23 @@ for problems that have actually happened, with the real numbers.
   too, via `resolveAlertsForPair` / `resolveAlertsForProduct` /
   `resolveAllOpenAlerts` — an open alert with its underlying price deleted
   out from under it is worse than no alert.
-- **The price-history chart has no history for our own price.** `fascia_prices`
-  is overwritten on every feed import (`UNIQUE (product_id, fascia_id)`,
-  `ON CONFLICT ... DO UPDATE`) — there has never been anywhere our own price's
-  past values were kept. `PriceHistoryChart` draws competitors as real lines
-  from `price_observations` and our price as a dashed *current-value*
-  reference line. Do not fabricate a historical line for it; if that history
-  is ever wanted, it needs its own table, not a reinterpretation of this one.
+- **The price-history chart shows our price as it is now, not as it was.**
+  `PriceHistoryChart` draws competitors as lines from the prices recorded and
+  ours as a dashed line at today's figure, and says so in its legend. Our past
+  prices are kept from migration 019 on (`fascia_price_history`, below), so a
+  real line could be drawn from that date. Do not make one up for before it.
 - **Out-of-stock is checked separately from `price_visible`, on the same
   footing.** Reported directly against a real Mappin & Webb export: 93 of 99
-  rows were "out of stock" but all had `price_visible=TRUE`, and
-  `feedImport.ts` only ever checked that flag — every one of those 93 got
-  priced and compared anyway. `isInStock()` now gates price-writing
-  alongside the `price_visible` check, treating anything not recognised as an
-  in-stock value (`out of stock`, `preorder`, `backorder` after
-  normalisation) the same way: no price row, so the product falls out via the
-  existing "no price anywhere = discontinued" delisting path rather than
-  needing one of its own. An unrecognised `availability` string fails open
-  (still priced) rather than breaking the import — see the "fails open" test
-  in `feedImportDb.test.ts` before tightening that set.
+  rows were "out of stock" but all had `price_visible=TRUE`, and every one of
+  those 93 got priced and compared anyway. `isInStock()` gates price-writing
+  alongside `price_visible`: `out of stock`, `preorder` and `backorder` get no
+  `fascia_prices` row but a `fascia_out_of_stock` one, holding the price and
+  page the feed gave. Such a product is delisted, so checks of everything leave
+  it out, yet it **stays on All products** as "Out of stock on our site"; it
+  used to vanish. Looking it up or putting it on a list clears `delisted_at`,
+  so it is checked like any other until the next feed. An unrecognised `availability` string fails open (still
+  priced) rather than breaking the import — see the "fails open" test in
+  `feedImportDb.test.ts` before tightening that set.
 - **A full run reads each competitor's catalogue; it does not search for our
   products one at a time.** `scraping/catalogue.ts` reads every product page in
   a competitor's sitemap once into `competitor_products`, and
@@ -145,9 +143,10 @@ for problems that have actually happened, with the real numbers.
   any match already priced in the same run, so a page is never fetched twice in
   one run. The old per-product search (`discoverUnmatchedProducts`) now runs
   **only for runs scoped to named products**, and only for the ones the
-  catalogue did not settle. Do not put it back on the full-run path: it opens
-  up to three guessed pages per product per competitor, every night, for
-  products that will never match.
+  catalogue did not settle: five or more of those are answered by reading every
+  page of their brands first (`readBrandsFor`). Do not put the search back on
+  the full-run path: it opens guessed pages product by product, every night,
+  for products that will never match.
 - **Measured on 13 November 2026 against the live sites**, not estimated: five
   retailers read side by side at 30–43 pages a minute each (1,166 pages in six
   minutes, no failures, no refusals), all over plain HTTP. About 34,400 product
@@ -197,13 +196,6 @@ for problems that have actually happened, with the real numbers.
   learned from the catalogue (`trustedReferenceFields`): a field that has
   matched three of ours is trusted, and only then does a difference in it rule
   a title candidate out.
-- **A title-only match from the catalogue needs 60+, not 25.** Tried on live
-  data, the old floor filled the review queue with different models from the
-  same collection (102 suggestions from 269 products, none right). With the
-  whole catalogue read, the best title is known, so only the single strongest
-  is offered and only at 60 or above; a pre-owned listing is never offered
-  against a new product. `MIN_CANDIDATE_THRESHOLD` (25) still applies to the
-  scoped per-product search.
 - **Beaverbrooks' response headers exceed Node's 16 KB limit.** Built-in
   `fetch` rejects the response as a bare "fetch failed" — which reads exactly
   like the site being down. Every request to a competitor therefore goes
@@ -249,21 +241,11 @@ for problems that have actually happened, with the real numbers.
   three completed in ~6s (≈ one competitor's own sequential total), not the
   ~18s three of them would take one after another.
 - **Competitor coverage for one product is computed fresh, not stored.**
-  `services/comparison.ts`'s `getProductCoverage` drives the product drawer's
-  coverage table: for every *enabled* competitor it resolves one status by
-  checking, in order, (1) the latest `price_observations` row — priced; (2)
-  the latest `product_matches` row's status — confirmed-awaiting-price,
-  pending-review, or rejected; (3) the competitor's configured `brands` list
-  against the product's brand — not-stocked, before ever looking at run
-  history, since a brand-restricted competitor's discovery never even runs
-  for that product; (4) the latest `scrape_run_items` row for that
-  (product, competitor) pair — not-listed, error, or rejected (found
-  candidates, nothing cleared the confidence bar so no match row exists);
-  (5) otherwise not-scanned. Keep that order if this is touched — a contrived
-  test that skips straight to inserting a `scrape_run_items` row for a
-  brand-restricted competitor will read as not-stocked, not whatever the
-  test row says, and that is correct: real discovery never produces a run
-  item for a brand it was never asked to check.
+  `getProductCoverage` (comparison.ts) drives the panel that opens beside All
+  products. For every enabled competitor it says one of `priced`, `listed`,
+  `not_sold`, `could_not_check` or `not_checked`, in that order of precedence,
+  by the same rules as the table itself (`looked_for`, `FAILED_CHECK`), and why.
+  Keep it that way: the panel and the row it opened from must not disagree.
 - **Scanning by our product URL matches `our_product_url` verbatim, modulo a
   trailing slash.** `POST /api/runs`'s `productUrl` field (used when the SKU
   field is empty) does `rtrim(our_product_url, '/') = rtrim($1, '/')` — no
@@ -276,15 +258,13 @@ for problems that have actually happened, with the real numbers.
 - **Price age is coloured at 3 and 14 days, client-side only.**
   `components/ui.tsx`'s `PriceAge` (backed by `priceAgeTone`) turns a
   competitor's "Seen" figure amber from 3 days old and bold red from 14 —
-  chosen because there is still no scheduler: a price is only as fresh as
-  the last manual run, so staleness needs to be visible everywhere a price
-  is shown, not just inferred. It is
+  a price is only as fresh as the last check, and the nightly job may be off
+  or asleep, so staleness has to be visible wherever a price is shown. It is
   purely a display computation against `observedAt`/`Date.now()` — nothing
   is stored or computed server-side, so there is no cache to invalidate and
   no migration needed if the thresholds change. Only applied where a price
-  actually exists: the drawer's coverage table deliberately falls back to a
-  plain, uncoloured `lastScannedAt` for a competitor with no price recorded,
-  since an old *attempt* is not the same claim as an old *price*.
+  actually exists: when a competitor was last *looked at* is shown plain,
+  since an old attempt is not the same claim as an old price.
 - **A run's product scope is one list internally, `productIds: number[] | null`
   — `productId` only exists at the API boundary for backward compatibility.**
   `runner.ts`'s `startRun` normalises `options.productId` and the newer
@@ -303,23 +283,14 @@ for problems that have actually happened, with the real numbers.
   unmatched SKU is reported back in the response rather than failing the
   whole request, since the rest of the list is still worth scanning — unlike
   a single unknown SKU, which still 404s outright.
-- **`getComparison`'s summary tiles and position filter used to only see one
-  page of the catalogue, not the whole filtered set.** The products query
-  carried the request's `LIMIT`/`OFFSET` directly, so `summarise(rows)` and
-  the `position` filter — both computed from that same paginated `rows`
-  array — silently missed anything past the page. A catalogue bigger than
-  the frontend's 200-row request had the "they are cheaper" stat tile
-  undercounting past the first 200 (alphabetically by brand/name), and
-  filtering to `position=higher` could hide a genuine undercut on product
-  #350 entirely. Fixed by decoupling paging from filtering: the products
-  query now always fetches the whole filtered set up to `PRODUCT_SAFETY_CAP`
-  (5000 — a ceiling against a pathological query, not a real page size), and
-  `limit`/`offset` are applied with `.slice()` as the very last step, after
-  `summary` and the position filter have both already seen everything.
-  `/export.csv` used to reuse this same page-limited path with a hardcoded
-  `limit: 500` (so a bigger catalogue's CSV export was silently incomplete,
-  too) — it now passes no limit at all, which this function treats as "give
-  me everything the safety cap allows."
+- **A page of results is only a page: counts are made in SQL over everything
+  the filters select.** `getComparison` once counted the 200 rows it had been
+  asked for, so "they are cheaper" was short on any bigger range and a filter
+  could hide a genuine undercut; fetching the whole range to count it in
+  JavaScript was the next answer, and too much for 512 MB. `selectProducts`
+  settles where every product stands in the database, the tiles count that, and
+  only the page's own rows are loaded in full. The Excel download walks the
+  same selection page by page.
 - **Undercut alerts and the Comparison page used to compute `deltaPct`
   against different reference prices for the identical £ gap.**
   `alerts.ts`'s `raiseAlert` divided by our own price; `comparison.ts`
@@ -353,20 +324,6 @@ for problems that have actually happened, with the real numbers.
   `word.replace(/_/g, '\\s*')`, matching whitespace-flexibly against a fixed
   set of known synonym words, not attacker- or catalogue-controlled data) is
   a different case and was left alone.
-- **A comparison row's full per-competitor price breakdown was computed and
-  serialised for every product on every request, but nothing has read it
-  since the drawer got its coverage table.** `getComparison` used to return
-  `competitorPrices` (every competitor's price, position and delta for that
-  product) on each `ComparisonRow` — needed once to build the old drawer
-  section, now only used internally to pick the cheapest purchasable
-  competitor for `bestCompetitorPrice` and friends. The array is still built
-  (that reduction needs it) but no longer put on the object returned to
-  callers, cutting the JSON response and the CSV-export computation down to
-  what is actually used. `CompetitorPrice` (`web/src/api.ts`) and the
-  matching nested type in `server/src/domain/types.ts` were removed with it
-  — if a future feature needs a specific competitor's price on a comparison
-  row again, prefer sourcing it from `getProductCoverage`
-  (`services/comparison.ts`), which already exists for exactly that.
 - **Rendering is HTTP-first: `auto` fetches over plain HTTP and escalates to
   Chromium only on two specific extraction failures.** Every competitor config
   used to say `rendering: "browser"`, so every page fetch launched a browser
@@ -397,7 +354,7 @@ for problems that have actually happened, with the real numbers.
   `services/scrapeHealth.ts` is the reference implementation: attempts are
   `ok + error`, `robots_disallowed` is counted separately because honouring a
   site's rules is policy rather than breakage, and a competitor with zero
-  attempts returns `successPct: null` (rendered "not scanned") because never
+  attempts returns `successPct: null` (shown as "not checked") because never
   tried and tried-and-always-failed are opposite states. Two more traps in that
   query: the window filter belongs in the `LEFT JOIN ... ON` clause, since in a
   `WHERE` clause it silently becomes an inner join and drops exactly the quiet
@@ -651,18 +608,19 @@ for problems that have actually happened, with the real numbers.
   hid for a long time because it only happens while hovering; it became obvious
   in a segmented control, where the selected button sits under the pointer right
   after you click it. Any new solid button variant needs the same treatment.
-- **The comparison row carries every competitor's price, not just the cheapest.**
-  `ComparisonRow.competitors` was being computed and then thrown away. The
-  headline fields answer "are we being beaten"; the array answers "by whom, and
-  where does everyone else sit", which is what the "Every competitor" layout and
-  the CSV export both need. No extra query — it was already in hand.
-- **A competitor with no price for a product gets a blank cell, never a zero.**
-  "They do not list this" and "they sell it for nothing" are different facts, and
-  a zero would sort and average as though it were real. Same rule in the grid and
-  in the CSV.
-- **Grid and CSV columns come from the competitors present in the result**, not
-  from the configured list, so a retailer that priced nothing does not occupy a
-  column of dashes.
+- **The comparison row carries every competitor's answer, not just the
+  cheapest.** The headline fields say whether we are being beaten;
+  `ComparisonRow.competitors` says by whom and where everyone else sits, and the
+  row also names the competitors that list it without a price and those that
+  could not be checked. The table and the Excel download both need all of it.
+- **A competitor with no price for a product says why, and never shows a zero.**
+  "They do not list this", "we could not look" and "they sell it for nothing"
+  are different facts, and a zero would sort and average as though it were real.
+  The table and the download use the same words.
+- **Every competitor that is switched on has a column, and nobody else does**,
+  whether or not they priced anything (`watchedCompetitors`). A retailer that
+  sells none of a range is an answer, and a column that comes and goes with the
+  filter reads as a fault.
 - **Market position measures against the cheapest *in-stock* competitor, per
   product.** Cheapest rather than average, because that is the price a customer
   compares us to — averaging two rivals at 120 and 80 against our 100 reports
@@ -697,16 +655,13 @@ for problems that have actually happened, with the real numbers.
   The four always sum to the overall figure, so the split describes the same
   population rather than a different question; there is a test asserting exactly
   that.
-- **Discovery orders uncovered products first.** It works through the catalogue,
-  so without that ordering a line that went live this morning sits behind
-  everything added before it — and new lines are where pricing decisions get
-  made. Within each group the order stays by id, so a backlog drains in the
-  order it formed rather than reshuffling every run.
-- **A coverage gap has three distinct causes and they need different fixes.**
-  Nothing has looked for it (needs a discovery run), candidates are waiting
-  (needs Match review), or it is matched and unpriced (needs a scan). Reporting
-  them identically would send someone to the wrong remedy, so `coverageGaps.ts`
-  separates them.
+- **The product-by-product search takes products nobody has priced first**,
+  then in the order they arrived. It only runs for named products now; the order
+  matters when a limit or a refusal cuts it short.
+- **A product with no competitor price is one of three things**: listed without
+  a price, looked for everywhere and not sold, or not looked for everywhere yet.
+  `coverageGaps.ts` says which, in the same words as every other page. They mean
+  different things, and only the last is put right by another check.
 - **A product we hold no price for is not a coverage gap.** It is a pricing gap,
   which is a different problem on a different page. The query requires a
   fascia price before a missing competitor price counts as uncovered.
@@ -723,18 +678,16 @@ for problems that have actually happened, with the real numbers.
   checked either way — treating either as a mismatch would flag most of the web.
   Both return "not mismatched" deliberately, and there is a test for the silent
   case as well as the disagreeing one.
-- **A flagged match is skipped by future scrapes until someone resolves it.**
-  Otherwise it fails identically every night and buries the real errors. It
-  keeps `status = 'confirmed'` rather than being demoted to pending, because
-  somebody did confirm it and that decision is worth keeping; Match review has
-  its own `flagged` view with two ways out — "Still correct" clears the flag,
-  Reject drops the match so discovery can find the right one. A flag with no
-  resolution path is just an obstacle.
+- **A page found to be a different product is dropped, and looked for again.**
+  The match becomes `rejected` with its reason in `flag_reason`, its prices stop
+  counting everywhere (the views leave them out), and `forgetLookedFor` reopens
+  whether that competitor sells it, so the product says "Not checked yet" there
+  until the next check finds the right page or finds none. Nobody has to resolve
+  anything: there is no review page.
 - **The evidence strip ages the latest price per pair, not the whole table.**
   Averaging every observation ever recorded drags the figure back through every
   superseded price and makes the data look far staler than the numbers people
-  are actually reading. `DISTINCT ON (product_id, competitor_id) … ORDER BY
-  observed_at DESC` first, then age that. There is a test with a month-old price
+  are actually reading. Age `current_competitor_prices`. There is a test with a month-old price
   superseded by a day-old one asserting the answer is a day.
 - **Coverage is of what we price, not of everything in the catalogue.** A
   product we hold no price for cannot be compared and is not part of the
@@ -858,7 +811,7 @@ for problems that have actually happened, with the real numbers.
   `freshSince`: pages and prices read in the last 12 hours are used as they
   stand. A full check is recognised by its trigger — `full` (the button),
   `scheduled`, `resumed` — so the button's runs must keep being recorded as
-  `full`, and a run somebody limited on Scrape runs as `manual`. It stops after
+  `full`, and a run somebody limited on Check history as `manual`. It stops after
   twelve in a day, so a check that itself brings the app down cannot do so for
   ever. The nightly job stands aside if a check is already going.
 - **A price is as old as the page it was read from.** A match priced from a
@@ -886,3 +839,73 @@ for problems that have actually happened, with the real numbers.
   pages to mean anything, and they live outside the repository: they are the
   retailers' content and a megabyte each. `server/bench/README.md` says how to
   fetch a few politely and how to run the comparison.
+- **The app reports. It never recommends.** Asked how much cheaper a competitor
+  must be before we price match, whether sale prices count and when we could
+  raise ours, the owner answered: "We just report. No suggesting" (25 December
+  2026). So no "price match", "hold" or "raise", and no threshold for what is
+  worth acting on. State who is cheaper, by how much, and what differs beside
+  it: sale, stock, delivery.
+- **Where a product stands is settled in one place and said in one set of
+  words.** Nine states, exactly one per product, adding up to the total:
+  `selectProducts` decides them in SQL for a range and `standingOf` for a
+  lookup, both in comparison.ts, and `allProducts.test.ts` holds the two
+  together. The words are in `web/src/standing.ts` and, for the download, in
+  `services/priceReport.ts`; `priceReport.test.ts` holds those together. Both
+  tables are drawn by `components/prices.tsx`. Before this, the same product
+  could be "cheaper elsewhere" on one page and not on another.
+- **Read competitor prices from the views, never from `price_observations`.**
+  `current_competitor_prices` (one per product and competitor),
+  `competitor_prices` (every price that counts, for history) and
+  `our_live_prices`, all from migration 031. The raw table still holds prices of
+  competitors since switched off and of pages found to be another product, and
+  five pages were counting them. `price_observations.superseded` is kept by a
+  trigger and is what makes the newest price quick to find: without it, 1.6 to
+  2.5 seconds a time over 1.08 million prices.
+- **"Not sold here" may only be said where a product has been looked for.**
+  `products.looked_for` holds the competitors it was properly looked for at, and
+  only `recordLookedFor` writes it, when that competitor's part of a check ended
+  as it should. A check cut short, a site that refused, a page list that could
+  not be read, pages that would not open (`rangeRead` allows one in fifty): each
+  leaves it alone, and the product says "Not checked yet" or "Couldn't check".
+  Every one of those used to read as "Not sold here". `lookedFor.test.ts` has a
+  case for each; add one for any new way a check can end early.
+- **A page that names a product and shows no price is a product without a
+  price.** It used to be put down as "not a product", so one of ours on such a
+  page was reported as not sold there. `ScrapeError.product` carries what the
+  page said it was, `recordCatalogueFailure` keeps it with a NULL price, and it
+  matches like any other: "Listed, no price read". It is asked for once in a
+  check and never opened in a browser. How common it is on the real sites is not
+  known: all thirty saved pages have a price.
+- **A page is asked for once in a check.** The price of everything already
+  matched is read first, for a list as well as a full check, and `answered`
+  carries what has had its say to the pass at the end: a price, a page that has
+  gone, a refusal. Only a failure that may pass, such as a slow page, is tried
+  again there. Pages that had gone used to be fetched twice in every full check.
+- **Five refusals in a row are five for the whole check, not five for each part
+  of it.** One `Refusals` (refusals.ts) is shared by the price pass, the reading
+  of a range and the search for single products. Each used to keep its own count
+  and start asking again where another had been told to stop.
+- **A list is answered in the order of its file**, on the page and in the
+  download. `resolveProducts` returns `byValue`, in the order given, a SKU before
+  a barcode or reference that happens to be the same number.
+- **A feed says whose it is.** `importFeed` refuses one whose links mostly go to
+  another of our sites, before anything is written: a feed replaces everything
+  held for its site, and the Import page starts with Goldsmiths chosen.
+- **Downloads for people are Excel files, not CSV** (`services/excel.ts`,
+  written a row at a time to keep memory flat). In a workbook a barcode is text;
+  in a CSV, Excel turns it into 7.61E+12 on opening. What moved still sends a CSV.
+- **The words for a check's progress are in `web/src/runProgress.ts`, tested.**
+  They are read as statements about a competitor's site. "No product pages could
+  be listed for this site" was once shown whenever there was simply nothing new
+  to read.
+- **On Check history, only what was never asked counts as "Not tried".** Pages
+  read count as worked or went wrong. A brand not stocked, nothing to try and a
+  site that is refusing are the only ways to be skipped.
+- **Chart lines take their colour from the competitor's place in the list**
+  (`LINE_COLORS`), never from a hash of its name, which gave two of three
+  competitors the same blue. Never red or green: here those mean cheaper and
+  dearer.
+- **Sticky table headings need `overflow: clip` on the card around them.**
+  `hidden` makes the card a scroll container and the heading sticks to that
+  instead of the window. On a narrow screen the pages under "More" are a menu in
+  the top bar; check a new page can be reached there too.

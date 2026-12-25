@@ -3,14 +3,13 @@ import type { Competitor, SpecAttributes } from '../domain/types.js';
 import { canonicalAttributeName } from '../matching/attributes.js';
 import { identKey, looksLikeGtin } from '../matching/identifiers.js';
 import { logger } from '../lib/logger.js';
-import { ScrapeError } from './errors.js';
+import { ScrapeError, type NamedProduct } from './errors.js';
 import type { FetchedPage } from './fetcher.js';
 
 import { readLeadTime } from './leadTime.js';
 import { couldMatch, indexPage, plainTag, type PageIndex, type PageNode } from './pageIndex.js';
 
-export interface ExtractedListing {
-  title: string | null;
+export interface ExtractedListing extends NamedProduct {
   price: number | null;
   wasPrice: number | null;
   currency: string;
@@ -20,13 +19,6 @@ export interface ExtractedListing {
   /** How soon it arrives, as the page states it ("Next day", "1-2 weeks"), and that in days. */
   leadText: string | null;
   leadDays: number | null;
-  /** The first of gtin, mpn or sku — kept for callers that predate the split below. */
-  ean: string | null;
-  /** The barcode, the manufacturer reference, and the retailer's own stock code. */
-  gtin: string | null;
-  mpn: string | null;
-  sku: string | null;
-  brand: string | null;
   attributes: SpecAttributes;
   /** Which path produced the price — useful when diagnosing a layout change. */
   source: 'json-ld' | 'selector' | 'none';
@@ -614,19 +606,61 @@ function readListing(competitor: Competitor, page: FetchedPage, $: cheerio.Cheer
   const source: ExtractedListing['source'] =
     structuredPrice != null ? 'json-ld' : selectorPrice != null ? 'selector' : 'none';
 
+  /** What the page says the product is, whether or not it gives a price. */
+  const named = (): NamedProduct => {
+    // A configured selector is the fallback for a barcode only, so it is asked
+    // only when the page's own data gave none.
+    const selectorEan = jsonLd?.gtin != null ? null : fromSelectors('ean');
+    // The maker's reference as the page labels it for shoppers. Preferred over
+    // the structured `mpn` when that is missing or is just the retailer's own
+    // stock number repeated (Ernest Jones and H.Samuel put their item number in
+    // both `mpn` and `sku`, and the real reference only under "Model Number").
+    // When the structured one is a real reference it wins regardless, so the
+    // page is not searched for a label it would not use.
+    const structuredMpn = jsonLd?.mpn ?? null;
+    const structuredIsStockCode =
+      structuredMpn != null && jsonLd?.sku != null && identKey(structuredMpn) === identKey(jsonLd.sku);
+    const labelled = !structuredMpn || structuredIsStockCode ? labelledReference(page.html, $) : null;
+    const mpn = labelled ?? structuredMpn;
+
+    return {
+      title:
+        jsonLd?.title ??
+        fromSelectors('title') ??
+        ((index.headings[0] ? wrap($, index.headings[0]).text().replace(/\s+/g, ' ').trim() : '') || null),
+      ean: usableCode(jsonLd?.ean ?? selectorEan),
+      // It was written to find a barcode, and guessing which kind of code it
+      // found would be worse than leaving the reference blank.
+      gtin: usableCode(jsonLd?.gtin ?? (looksLikeGtin(selectorEan) ? selectorEan : null)),
+      mpn: mpn ? unescapeData(mpn) : mpn,
+      sku: jsonLd?.sku ?? null,
+      // A structured brand that is just the retailer's own name says nothing
+      // about the product.
+      brand:
+        jsonLd?.brand && !isRetailerName(jsonLd.brand, competitor)
+          ? jsonLd.brand
+          : (brandFromData(page.html) ?? null),
+    };
+  };
+  /** The same, for a page without a price: nothing unless it can be told which product it is. */
+  const unpriced = (): NamedProduct | undefined => {
+    const product = named();
+    return (product.gtin ?? product.mpn ?? product.sku) != null ? product : undefined;
+  };
+
   if (price == null) {
     throw new ScrapeError(
       'no_price_found',
       `No price found on ${page.finalUrl}. Tried JSON-LD and selectors [${(selectors.price ?? []).join(', ')}]. ` +
         'Either the listing is gone or the page layout has changed.',
-      { url: page.finalUrl, retryable: false },
+      { url: page.finalUrl, retryable: false, product: unpriced() },
     );
   }
   if (price <= 0 || price > MAX_PLAUSIBLE_PRICE) {
     throw new ScrapeError(
       'implausible_price',
       `Extracted price ${price} from ${page.finalUrl} is outside the plausible range — refusing to record it.`,
-      { url: page.finalUrl, retryable: false },
+      { url: page.finalUrl, retryable: false, product: unpriced() },
     );
   }
 
@@ -651,50 +685,19 @@ function readListing(competitor: Competitor, page: FetchedPage, $: cheerio.Cheer
     if (key && value && key.length < 60) attributes[canonicalAttributeName(key)] ??= value;
   }
 
-  // A configured selector is the fallback for a barcode only, so it is asked
-  // only when the page's own data gave none.
-  const selectorEan = jsonLd?.gtin != null ? null : fromSelectors('ean');
-  // The maker's reference as the page labels it for shoppers. Preferred over
-  // the structured `mpn` when that is missing or is just the retailer's own
-  // stock number repeated (Ernest Jones and H.Samuel put their item number in
-  // both `mpn` and `sku`, and the real reference only under "Model Number").
-  // When the structured one is a real reference it wins regardless, so the
-  // page is not searched for a label it would not use.
-  const structuredMpn = jsonLd?.mpn ?? null;
-  const structuredIsStockCode =
-    structuredMpn != null && jsonLd?.sku != null && identKey(structuredMpn) === identKey(jsonLd.sku);
-  const labelled = !structuredMpn || structuredIsStockCode ? labelledReference(page.html, $) : null;
-  const mpn = labelled ?? structuredMpn;
-
   const inStock = interpretAvailability(availabilityText);
   const lead = readLeadTime(page.html, { inStock, availabilityText });
 
   return {
+    ...named(),
     leadText: lead?.text ?? null,
     leadDays: lead?.days ?? null,
-    title:
-      jsonLd?.title ??
-      fromSelectors('title') ??
-      ((index.headings[0] ? wrap($, index.headings[0]).text().replace(/\s+/g, ' ').trim() : '') || null),
     price,
     wasPrice: wasPrice && wasPrice > price ? wasPrice : null,
     currency: jsonLd?.currency ?? 'GBP',
     promo: Boolean(promoBadge) || (wasPrice != null && wasPrice > price),
     inStock,
     availabilityText,
-    ean: usableCode(jsonLd?.ean ?? selectorEan),
-    // A configured selector is the fallback for a barcode only: it was written
-    // to find one, and guessing which kind of code it found would be worse
-    // than leaving the reference blank.
-    gtin: usableCode(jsonLd?.gtin ?? (looksLikeGtin(selectorEan) ? selectorEan : null)),
-    mpn: mpn ? unescapeData(mpn) : mpn,
-    sku: jsonLd?.sku ?? null,
-    // A structured brand that is just the retailer's own name says nothing
-    // about the product.
-    brand:
-      jsonLd?.brand && !isRetailerName(jsonLd.brand, competitor)
-        ? jsonLd.brand
-        : (brandFromData(page.html) ?? null),
     attributes,
     source,
   };

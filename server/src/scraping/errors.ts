@@ -17,6 +17,18 @@ export type ScrapeErrorKind =
   | 'invalid_url'
   | 'unknown';
 
+/** What a page says the product on it is. */
+export interface NamedProduct {
+  title: string | null;
+  /** The first of gtin, mpn or sku — kept for callers that predate the split below. */
+  ean: string | null;
+  /** The barcode, the manufacturer reference, and the retailer's own stock code. */
+  gtin: string | null;
+  mpn: string | null;
+  sku: string | null;
+  brand: string | null;
+}
+
 export class ScrapeError extends Error {
   readonly kind: ScrapeErrorKind;
   readonly url: string | undefined;
@@ -29,6 +41,11 @@ export class ScrapeError extends Error {
    * response gave us enough to say.
    */
   readonly diagnosis: BlockDiagnosis | undefined;
+  /**
+   * The product the page names by barcode or reference, where only its price
+   * was missing. They do list it, which is worth knowing without a price.
+   */
+  readonly product: NamedProduct | undefined;
 
   constructor(
     kind: ScrapeErrorKind,
@@ -38,6 +55,7 @@ export class ScrapeError extends Error {
       retryable?: boolean;
       cause?: unknown;
       diagnosis?: BlockDiagnosis;
+      product?: NamedProduct;
     } = {},
   ) {
     super(message, { cause: options.cause });
@@ -46,6 +64,7 @@ export class ScrapeError extends Error {
     this.url = options.url;
     this.retryable = options.retryable ?? DEFAULT_RETRYABLE.has(kind);
     this.diagnosis = options.diagnosis;
+    this.product = options.product;
   }
 }
 

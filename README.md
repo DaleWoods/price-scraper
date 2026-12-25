@@ -4,9 +4,11 @@ Imports WOSG's live product feeds, finds the same products on competitors'
 sites, records what they charge, and shows where we are cheaper, dearer or
 level — per site, with history, and with alerts when something moves.
 
-Built to the WOSG Competitor Price Monitoring spec. The app **never scrapes
-WOSG's own sites**: our prices come from the Google Shopping feeds each fascia
-already produces.
+Built to the WOSG Competitor Price Monitoring spec. Our prices come from the
+Google Shopping feeds each fascia already produces. Our own product pages are
+read only for a product somebody looks up, and for how soon we deliver.
+
+It reports; it never says what to do about a price.
 
 - [Status at a glance](#status-at-a-glance)
 - [Requirements and what is delivered](#requirements-and-what-is-delivered)
@@ -35,11 +37,12 @@ not estimated.
 
 | | |
 | --- | --- |
-| **Working end to end** | Feed import, per-fascia pricing, catalogue harvest, barcode matching and review, scanning, comparison, price history, three alert types, scrape health, per-competitor verification, nightly schedule |
+| **Working end to end** | Feed import, per-fascia pricing, reading each competitor's range, exact matching by barcode or reference, single and list look-ups, comparison with sale, stock and delivery, Excel downloads, price history, three alert types, per-competitor verification, nightly schedule |
 | **Verified readable (7)** | **Ernest Jones, H.Samuel, Beaverbrooks, Fraser Hart, Berry's** — about 34,400 product pages between them, every one publishing a price in JSON-LD and most a barcode. **77 Diamonds** (1,767 UK pages, plain HTTP) and **Purely Diamonds** (about 6,700, needs the browser: roughly 12 seconds a page) also read, but sell only their own label and publish no barcode, so they can only ever be matched by title |
 | **Refuse an automated visitor (2)** | **Chisholm Hunter** — a Cloudflare challenge on every page but robots.txt. **Watchfinder** — an AWS WAF challenge on everything; pre-owned stock in any case |
 | **Inconclusive (2)** | **Watch Shop** and **Austen & Blake** reset the connection before answering anything, from every client tried. That is a refusal of the *test machine's address* (a US data centre), not of this app — re-check from the deployed app before concluding either way |
-| **The next action** | Enable the verified competitors (Admin → Competitors, once terms-of-use sign-off is given), point the feed collector at the FTP location, and turn the nightly job on. Then run **Admin → Can we read each competitor?** from the deployed app to settle Watch Shop and Austen & Blake |
+| **Switched on (3)** | **Beaverbrooks, Ernest Jones and Fraser Hart**, by the owner's choice. The rest stay off until a full check has been proven on these |
+| **The next action** | Complete one full check on the deployed app — measured on a test copy, not yet done live — then switch the nightly job on |
 
 ### Measured against the live sites
 
@@ -72,9 +75,9 @@ another).
 | --- | --- | --- |
 | **§5.1** Product import | ✅ Done | Google Shopping feed per fascia, uploaded by hand **or collected automatically from the FTP location they are delivered to** — which also keeps GTINs intact, since a feed routed via a desktop usually arrives Excel-damaged. Authoritative for its site: prices from an earlier feed are replaced, and products absent from every latest feed are **delisted** rather than deleted. Format detected from magic bytes; damaged identifiers, padding rows and repeated headers are reported rather than hidden. |
 | **§5.2** Competitor config | ✅ Five verified | Competitors are JSON files in `competitors/`. Adding a retailer is config plus a sync — **never a code change**. Eleven are configured; **seven are verified against the live sites** (each file's `_notes` records what was found and when), two refuse automated visitors, and two could not be judged from the test machine. Enabling a competitor remains a deliberate act in Admin. |
-| **§5.3** Matching | ✅ Done | **Barcode first.** Each competitor's catalogue is read once into `competitor_products`; our products are matched to it by GTIN, then by manufacturer reference, in one indexed join — no requests. Whatever is left is scored on title and attributes (Appendix A weights). An exact identifier auto-confirms; a title-only likeness of 60+ goes to the review queue, weaker ones are dropped. Barcodes and references are compared like with like, never with each other. |
+| **§5.3** Matching | ✅ Done | **Exact or nothing.** Each competitor's catalogue is read once into `competitor_products`; our products are matched to it by GTIN, then by manufacturer reference on a page that names the brand, in one indexed join — no requests. A similar name is never a match, so there is no review queue. Barcodes and references are compared like with like, never with each other. |
 | **§5.4** Scraping | ✅ Done | Sitemap-led catalogue harvest, robots.txt honoured, per-domain rate limiting with jitter, retry with backoff, typed loud failures. Fetches over plain HTTP — which read every page on all five verified sites — and escalates to a browser only where needed. Refusals are diagnosed by cause, and five in a row stop a harvest. Sale prices are flagged from each site's own previous-price markup. |
-| **§5.5** Comparison | ✅ Done | **Two layouts** — a summary against the cheapest competitor, and a **column per competitor** so every price sits side by side. Search by SKU, product name, brand or **EAN/MPN**. Our price vs each competitor's latest, classified lower/equal/higher with £ and % delta, cheapest competitor per product, per-competitor coverage, CSV export, and a price trend chart. Every observation is stored, so history accumulates from day one. Competitor prices are shown with their **age**, so a stale figure cannot read as current. |
+| **§5.5** Comparison | ✅ Done | **All products**: our price beside every competitor's in one table, with sale, stock, delivery and the age of each price, and one line saying where we stand. Nine states, one per product, counted over the whole selection. Filter by state, brand or category; search by SKU, name, brand, **EAN or reference**. Downloads as Excel. An uploaded list of SKUs, references or barcodes gets the same table and the same download, in its own order. Every observation is stored, so history accumulates from day one. |
 | **§5.5b** Market position | ✅ Done | Aggregate standing by brand, category and competitor, **split by who was on promotion** so a sale week cannot read as a market shift, plus the live products nothing has compared yet: share cheaper/level/dearer, median gap, widest gap, and a weekly trend. Measured against the cheapest in-stock competitor. Products nobody prices are counted as uncovered rather than as ties. |
 | **§5.5a** Movement report | ✅ Done | A **What moved** page: every price change in the last 1/7/30/90 days — **theirs and ours** — with direction, size, our price, and where we stand now. Summary counts of cuts, rises, new undercuts and resolved ones. CSV export. Our own prices are historised for this (`fascia_price_history`). |
 | **§5.6** Alerts | ✅ Done (in-app) | Three types: **undercut** (a competitor cheaper than us at one of our sites), **price drop** (a competitor cutting their own price sharply) and **listing gone** (a matched product out of stock or 404ing). Undercut and listing-gone resolve themselves. Thresholds are configurable in Admin. **In-app only** — no email or Slack delivery. |
@@ -123,7 +126,7 @@ one npm workspace repo, deployed as a single Docker image.
 ├── competitors/                    # One JSON file per competitor — config, not code
 │   ├── ernest-jones.json           #   five are verified against the live sites;
 │   └── … 10 more                   #   each file's _notes says what was found
-├── migrations/                     # Plain SQL, applied in order on boot (001…021)
+├── migrations/                     # Plain SQL, applied in order on boot (001…031)
 ├── docs/
 │   ├── competitor-verification.md  #   Per-competitor evidence record and procedure
 │   ├── competitor-data-sources-brief.md
@@ -136,7 +139,9 @@ one npm workspace repo, deployed as a single Docker image.
 │   ├── import/                     # Google feed import, tabular parsing
 │   ├── matching/
 │   │   ├── attributes.ts           #   Appendix A rulebook + value normalisation
-│   │   ├── score.ts                #   Tiered confidence scoring
+│   │   ├── catalogueMatch.ts       #   Our products joined to the pages read
+│   │   ├── identifiers.ts          #   What makes two barcodes or references agree
+│   │   ├── score.ts                #   Whether one page is our product, and why not
 │   │   ├── sitemapDiscovery.ts     #   Rank cached URLs against a product
 │   │   └── discovery.ts            #   Open candidates, score, store
 │   ├── scraping/
@@ -148,15 +153,18 @@ one npm workspace repo, deployed as a single Docker image.
 │   │   ├── blockDiagnosis.ts       #   What kind of wall, and what would clear it
 │   │   ├── unblocker.ts            #   Optional paid backend — off by default
 │   │   ├── sitemap.ts              #   Harvest and survey sitemaps
+│   │   ├── catalogue.ts            #   Read a competitor's range, a page at a time
+│   │   ├── lookedFor.ts            #   Where each product has been looked for
 │   │   └── runner.ts               #   Run orchestration and per-target outcomes
-│   ├── services/                   # Comparison, alerts, alert settings,
-│   │                               #   scrape health, competitor verification
+│   ├── services/                   # Comparison, look-ups and lists, Excel
+│   │                               #   downloads, alerts, competitor verification
 │   └── routes/                     # REST API
 └── web/src/
     ├── styles.css                  # The design system (tokens + components)
     ├── errorKinds.ts               # One shared vocabulary for failure kinds
-    ├── components/                 # Shared primitives, logos, price history chart
-    └── pages/                      # Comparison, Report, Position, Alerts, Review, Runs, Import, Admin, Guide
+    ├── standing.ts                 # The words for where a product stands
+    ├── components/                 # The price table, progress, logos, history chart
+    └── pages/                      # Check, Comparison, Report, Position, Alerts, Runs, Import, Admin, Guide
 ```
 
 ### Data model (Spec §6)
@@ -168,8 +176,9 @@ one npm workspace repo, deployed as a single Docker image.
 | `fascia_prices` | **Our price, per site per product.** One row per `(product, fascia)`. |
 | `competitors` | A monitored site plus its JSONB config, loaded from `competitors/*.json`. |
 | `competitor_urls` | Cached sitemap URLs per competitor, with the path reduced to searchable words. This is the index discovery searches. |
-| `product_matches` | Product ↔ competitor listing URL, with confidence, tier, evidence and confirm/reject state. A partial unique index enforces one confirmed listing per product per competitor. |
-| `price_observations` | One scraped price point: price, was-price, promo, stock, source URL, which transport read it, timestamp. **This is the price-history time series.** |
+| `competitor_products` | What each competitor page said when last read: name, barcode, reference, price, stock, delivery. Matching joins to this. |
+| `product_matches` | Product ↔ competitor listing URL, with the evidence for it. A partial unique index enforces one confirmed listing per product per competitor. |
+| `price_observations` | One scraped price point: price, was-price, promo, stock, delivery, source URL, which transport read it, timestamp. **This is the price-history time series.** Read it through the views `current_competitor_prices` and `competitor_prices`, which leave out competitors that are switched off and pages found to be another product. |
 | `scrape_runs` / `scrape_run_items` | A run and its per-target outcome, so failures are attributable rather than aggregate. Items carry an error kind and, for a refusal, a `block_cause`. |
 | `alerts` | Open/acknowledged/resolved alerts of three types. Two partial unique indexes provide dedupe — see the decisions below. |
 | `alert_settings` | Single-row table holding the thresholds. |
@@ -311,8 +320,13 @@ Most of our range is not carried by most competitors, so a competitor not
 listing a product is recorded as **skipped**, never as an error. Counting it as
 failure would bury the real errors under thousands of rows saying nothing more
 than "they don't sell this", and would make every competitor's success rate read
-as roughly 5%. Scrape health therefore counts **attempts** — ok plus error —
-and never skipped.
+as roughly 5%. Success rates therefore count **attempts** — ok plus error — and
+never skipped.
+
+It is also only said once it is known. `products.looked_for` records the
+competitors each product has been properly looked for at; a check that was cut
+short, or a site that turned us away, leaves it alone and the product reads "Not
+checked yet" rather than "Not sold here".
 
 ### Postgres treats NULLs as distinct in a unique index
 
@@ -372,11 +386,11 @@ Open <http://localhost:5173>.
    separate catalogue importer.
 2. **Admin → Can we read each competitor?** — confirm the competitor you intend
    to use can actually be read before scanning anything.
-3. **Scrape runs → Run now** — start with *Discovery only* and a small product
-   limit (10–25).
-4. **Match review** — confirm or reject the proposed candidates. Confirming
-   stores the competitor URL, so future runs hit that page directly.
-5. **Run now** again in *Prices only* mode, then open **Price comparison**.
+3. **Check prices** — look up one product you know they sell, or choose a short
+   list of SKUs, references or barcodes.
+4. **Check prices → Check every product now** — reads each competitor's whole
+   range. Hours the first time; it carries on after a restart.
+5. **All products** — the results, which fill in while it runs.
 
 ### Useful commands
 
@@ -520,18 +534,17 @@ counts.
 > competitor toggled off there stays off even after you set `"enabled": true` in
 > the file.
 
-### Match confidence
+### What counts as the same product
 
-Scoring follows Appendix A. Gate attributes are pass/fail — brand disagreement
-rejects a candidate outright. High and medium attributes contribute weighted
-points, an EAN/MPN exact match scores 100 and overrides everything, and
-attributes marked *ignore* (water resistance, ring size, strap length,
-packaging) never discriminate — they are variants of the same product.
+The same barcode, or the same manufacturer's reference on a page that names the
+brand. Nothing else: a similar name is never stored as a match, however close,
+because the likeliest wrong answer is the same model with another dial.
 
-Matches at or above **85** auto-confirm; below that goes to the review queue. A
-name-only fuzzy match can never auto-confirm. Tune the weights in
-`server/src/matching/attributes.ts` once you have real data — the spec treats
-them as a starting point, not the final model.
+`server/src/matching/identifiers.ts` decides whether two identifiers agree, and
+`gtin_key()` / `ref_key()` in the migrations are its SQL mirror. Brand
+disagreement rejects a page outright, and so does a different barcode. The
+Appendix A weights in `attributes.ts` still score a page found by the
+product-by-product search, but only to explain a near miss.
 
 ---
 
@@ -568,7 +581,8 @@ Every failure is typed and recorded against the run:
 | `layout_changed` | Expected product-page markers are gone — selectors need review |
 | `no_price_found` | Neither JSON-LD nor selectors produced a price |
 | `implausible_price` | A price outside the sane range — refused rather than stored |
-| `identity_mismatch` | The page now publishes a different barcode — no price stored, match flagged |
+| `identity_mismatch` | The page now publishes a different barcode — no price stored, and the right page is looked for again |
+| `pages_unavailable` | Their list of pages, or too many of the pages, could not be read — so nothing is claimed about what they sell |
 | `invalid_url` | Not a usable http(s) URL |
 | `timeout` / `http_error` / `navigation_failed` | Transient; retried with backoff |
 | `unknown` | Unclassified — investigate rather than assume |
@@ -579,8 +593,8 @@ Prices are only ever written when extraction fully succeeds.
 
 ## When a site refuses us
 
-`blocked` is recorded with a **cause**, shown per competitor in Admin → Scrape
-health and in the URL tester. The remedies are unrelated, and three of the five
+`blocked` is recorded with a **cause**, shown per competitor in Admin → How well
+each competitor can be read, and in the page tester. The remedies are unrelated, and three of the five
 are free:
 
 | Cause | What it means | What to do | Ours to fix? |
@@ -644,12 +658,14 @@ see [`docs/competitor-data-sources-brief.md`](docs/competitor-data-sources-brief
 | `GET` | `/api/products/:id/coverage` | Per-competitor coverage for one product |
 | `POST` | `/api/products` | Add a single manual product for testing |
 | `DELETE` | `/api/products/:id` \| `/api/products` | Delete a product, or the catalogue |
-| `GET` | `/api/comparison` | Comparison view; filter by brand, category, competitor, position, search |
-| `GET` | `/api/comparison/export.csv` | CSV export of the current view |
+| `POST` | `/api/lookup` \| `/lookup/batch` | Look up one product, or a list of them |
+| `GET` | `/api/lookup/:productId` \| `/lookup/batch/:id` | How a look-up or a list is getting on, and its answers |
+| `GET` | `/api/lookup/batch/:id/export.xlsx` | A list's answers as an Excel file |
+| `GET` | `/api/comparison` | All products; filter by site, brand, category, where it stands, search |
+| `GET` | `/api/comparison/export.xlsx` | Everything the filters select, as an Excel file |
 | `DELETE` | `/api/comparison/observations` \| `/product/:id` \| `/product/:id/competitor/:id` | Clear observations at three scopes |
-| `GET` | `/api/matches` | Review queue (`?status=`, `?fascia=`) |
-| `POST` | `/api/matches/:id/confirm` \| `/reject` \| `/bulk` | Resolve candidates singly or together |
-| `POST` | `/api/matches/:id/unflag` | Clear an identity flag — the page is still our product |
+| `GET` | `/api/matches` | Every match and the evidence for it (`?status=`, `?fascia=`). No page uses it |
+| `POST` | `/api/matches/:id/confirm` \| `/reject` \| `/unflag` \| `/bulk` | Correct matches by hand |
 | `POST` | `/api/matches` | Manually link a product to a competitor URL (verified on save) |
 | `GET` | `/api/alerts` | Alerts (`?state=`, `?type=`) |
 | `POST` | `/api/alerts/:id/acknowledge` \| `/acknowledge-all` | Acknowledge |
@@ -661,7 +677,8 @@ see [`docs/competitor-data-sources-brief.md`](docs/competitor-data-sources-brief
 | `GET` \| `POST` \| `DELETE` | `/api/competitors/:slug/logo` | Competitor logo |
 | `POST` | `/api/competitors/refresh-logos` | Fetch missing logos (`?force=1` re-fetches all) |
 | `POST` | `/api/runs` | Trigger a run (`mode`: `prices` \| `discover` \| `both`; scope by product, SKU list, or none) |
-| `GET` | `/api/runs` \| `/:id` | Run history and per-target detail |
+| `GET` | `/api/runs` \| `/:id` | Check history and per-target detail |
+| `GET` | `/api/runs/progress` \| `/:id/progress` | How far a check has got, competitor by competitor |
 | `GET` | `/api/runs/errors/recent` | Recent scrape failures across all runs |
 | `DELETE` | `/api/runs/:id` \| `/api/runs` | Delete a run, or every finished run; prices are kept |
 | `GET` | `/api/admin/status` | Read-only counts and timestamps |
@@ -693,8 +710,8 @@ pages. Nothing on it changes a price.
 - **System status** — what is actually in the database: catalogue and pricing
   counts, coverage per site, confirmed matches, observations, run history and
   applied migrations.
-- **Scrape health** — per competitor over 7, 30 or 90 days: how much of what we
-  asked actually worked, what is failing, which walls went up, and when each
+- **How well each competitor can be read** — over 7, 30 or 90 days: how much of
+  what we asked actually worked, what is failing, which walls went up, and when each
   last produced a price. The percentage counts **attempts only**.
 - **Alert thresholds** — how big a difference is worth raising an alert.
 - **Can we read each competitor?** — the verification check. Each row expands to
@@ -707,8 +724,8 @@ pages. Nothing on it changes a price.
 
 ### Everything priced is per fascia
 
-Both the comparison and the review queue carry an *Our site* selector, and every
-figure is measured against that site's price. A product with no price at the
+Every page that compares prices carries an *Our site* selector, and every figure
+is measured against that site's price. A product with no price at the
 selected site reads as awaiting a price rather than silently borrowing another
 site's. Admin reports coverage per site for the same reason: a single "priced"
 figure cannot distinguish "every site has this" from "one site does".

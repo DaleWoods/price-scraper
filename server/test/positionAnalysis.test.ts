@@ -33,7 +33,7 @@ describe('position analysis', { skip: !DATABASE_URL && 'DATABASE_URL not set' },
     for (const slug of ['tst-pos-a', 'tst-pos-b']) {
       const { rows } = await query<{ id: number }>(
         `INSERT INTO competitors (slug, display_name, base_url, search_url_pattern, brands, enabled, config)
-         VALUES ($1, $1, 'https://x.test', 'https://x.test/s?q={query}', '{}', FALSE, '{}'::jsonb)
+         VALUES ($1, $1, 'https://x.test', 'https://x.test/s?q={query}', '{}', TRUE, '{}'::jsonb)
          RETURNING id`,
         [slug],
       );
@@ -274,5 +274,41 @@ describe('position analysis', { skip: !DATABASE_URL && 'DATABASE_URL not set' },
     assert.equal(latest.compared, 1);
     assert.equal(latest.higher, 1);
     assert.equal(latest.higherPct, 100);
+  });
+
+  it('the last week says what the headline says, once a competitor has sold out', async () => {
+    // Read at 80 and in stock a month ago, out of stock since. The trend used
+    // to go on using the last price they had stock at.
+    await product('1', 'Alpha', 'Watches', 100, [80], { inStock: false });
+    await query(
+      `INSERT INTO price_observations (product_id, competitor_id, price, currency, in_stock, source_url, observed_at)
+       SELECT id, $2, 80, 'GBP', TRUE, 'https://x.test/p', now() - interval '28 days' FROM products WHERE internal_sku = $1`,
+      [`${PREFIX}1`, competitorIds[0]],
+    );
+    await product('2', 'Alpha', 'Watches', 100, [120]);
+
+    const { overall, trend } = await getPositionAnalysis(fasciaId);
+    assert.deepEqual([overall.compared, overall.higher], [1, 0]);
+    const latest = trend.at(-1)!;
+    assert.deepEqual([latest.compared, latest.higher], [1, 0]);
+    assert.ok(trend.some((week) => week.higher === 1), 'they were cheaper while they had it');
+  });
+
+  it('uses the price we charged at the time, where we know it', async () => {
+    // Theirs has been 80 throughout; ours went from 70 to 100 a fortnight ago.
+    await product('1', 'Alpha', 'Watches', 100, [80]);
+    await query(
+      `WITH p AS (SELECT id FROM products WHERE internal_sku = $1),
+            seen AS (INSERT INTO price_observations (product_id, competitor_id, price, currency, in_stock, source_url, observed_at)
+                     SELECT id, $2, 80, 'GBP', TRUE, 'https://x.test/p', now() - interval '60 days' FROM p)
+       INSERT INTO fascia_price_history (product_id, fascia_id, price, previous_price, recorded_at)
+       SELECT id, $3::bigint, 70, NULL, now() - interval '50 days' FROM p
+       UNION ALL SELECT id, $3::bigint, 100, 70, now() - interval '14 days' FROM p`,
+      [`${PREFIX}1`, competitorIds[0], fasciaId],
+    );
+    const { trend } = await getPositionAnalysis(fasciaId);
+    assert.deepEqual([trend.at(-1)!.higher, trend.at(-1)!.lower], [1, 0]);
+    const aMonthAgo = trend.at(-5)!;
+    assert.deepEqual([aMonthAgo.higher, aMonthAgo.lower], [0, 1]);
   });
 });

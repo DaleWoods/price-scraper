@@ -1,18 +1,13 @@
 import { query } from '../db/pool.js';
 
 /**
- * What every figure in this app is actually based on.
+ * What every figure in this app is based on: how much of what we sell has a
+ * competitor price, how old those prices are, and how many competitors they
+ * came from. 63% of a tenth of the range, read a fortnight ago, is a very
+ * different statement from 63% of all of it read last night.
  *
- * The first thing anyone asks of a percentage is how much it is drawn from,
- * and an unqualified "63% of the range is beaten" invites exactly that
- * challenge. It is also the number most likely to be embarrassing: 63% of a
- * tenth of the catalogue, read a fortnight ago, is a very different claim from
- * 63% of all of it read last night.
- *
- * Reported at the level someone would challenge it in a meeting — how much of
- * what we sell is covered, how fresh those prices are, how many competitors
- * contributed — rather than per filter, because the question is about the
- * evidence behind the tool, not behind one screen.
+ * For the site as a whole rather than per filter: the question is about the
+ * evidence behind the app, not behind one screen.
  */
 
 export interface EvidenceBasis {
@@ -56,16 +51,12 @@ export async function getEvidenceBasis(
     // in the app reads, so its age is the age that matters — not the age of
     // the whole table, which includes every superseded price ever recorded.
     `WITH latest AS (
-       SELECT DISTINCT ON (po.product_id, po.competitor_id)
-              po.product_id, po.competitor_id, po.observed_at
-       FROM price_observations po
-       WHERE po.price IS NOT NULL
-       ORDER BY po.product_id, po.competitor_id, po.observed_at DESC
+       SELECT product_id, competitor_id, observed_at FROM current_competitor_prices
      ),
      priced AS (
        SELECT p.id
        FROM products p
-       JOIN fascia_prices fp ON fp.product_id = p.id AND fp.fascia_id = $1
+       JOIN our_live_prices fp ON fp.product_id = p.id AND fp.fascia_id = $1
        WHERE p.delisted_at IS NULL AND fp.price IS NOT NULL
      )
      SELECT (SELECT count(*)::text FROM priced) AS products_priced,
@@ -140,20 +131,16 @@ export interface StockOpportunity {
 }
 
 /**
- * Products where the only thing beating us is out of stock.
+ * Products where the only competitor cheaper than us is out of stock.
  *
- * A rival who normally undercuts us but cannot fulfil is a window: for as long
- * as it lasts there is no cheaper buyable alternative, which is an argument
- * for holding a price rather than following one down.
- *
- * Deliberately narrow. If any *in-stock* competitor already beats us the
- * window does not exist, however many others are out of stock — a customer can
- * still buy it cheaper elsewhere, so nothing has changed in our favour.
+ * If any competitor that has it in stock is also cheaper, the product is left
+ * out, however many others are out of stock: it can still be bought cheaper
+ * elsewhere, so the statement would not be true of it.
  */
 export async function getStockOpportunities(
   fasciaId: number,
-  limit = 100,
-): Promise<StockOpportunity[]> {
+  limit = 25,
+): Promise<{ total: number; opportunities: StockOpportunity[] }> {
   const { rows } = await query<{
     product_id: number;
     internal_sku: string;
@@ -164,44 +151,44 @@ export async function getStockOpportunities(
     competitor_name: string;
     observed_at: string;
     currency: string | null;
+    total: number;
   }>(
     `WITH latest AS (
-       SELECT DISTINCT ON (po.product_id, po.competitor_id)
-              po.product_id, po.competitor_id, po.price, po.in_stock, po.observed_at
-       FROM price_observations po
-       WHERE po.price IS NOT NULL
-       ORDER BY po.product_id, po.competitor_id, po.observed_at DESC
+       SELECT product_id, competitor_id, price, in_stock, observed_at FROM current_competitor_prices
      ),
      ours AS (
        SELECT p.id AS product_id, p.internal_sku, p.product_name, p.brand,
               fp.price AS our_price, COALESCE(fp.currency, p.currency) AS currency
        FROM products p
-       JOIN fascia_prices fp ON fp.product_id = p.id AND fp.fascia_id = $1
+       JOIN our_live_prices fp ON fp.product_id = p.id AND fp.fascia_id = $1
        WHERE p.delisted_at IS NULL AND fp.price IS NOT NULL
+     ),
+     cheapest AS (
+       SELECT DISTINCT ON (o.product_id)
+              o.product_id, o.internal_sku, o.product_name, o.brand,
+              o.our_price, l.price AS their_price, c.display_name AS competitor_name,
+              l.observed_at, o.currency
+       FROM ours o
+       JOIN latest l ON l.product_id = o.product_id
+       JOIN competitors c ON c.id = l.competitor_id
+       WHERE l.in_stock IS FALSE
+         AND l.price < o.our_price
+         AND NOT EXISTS (
+           SELECT 1 FROM latest l2
+           WHERE l2.product_id = o.product_id
+             AND l2.in_stock IS DISTINCT FROM FALSE
+             AND l2.price < o.our_price
+         )
+       ORDER BY o.product_id, l.price ASC
      )
-     SELECT DISTINCT ON (o.product_id)
-            o.product_id, o.internal_sku, o.product_name, o.brand,
-            o.our_price, l.price AS their_price, c.display_name AS competitor_name,
-            l.observed_at, o.currency
-     FROM ours o
-     JOIN latest l ON l.product_id = o.product_id
-     JOIN competitors c ON c.id = l.competitor_id
-     WHERE l.in_stock IS FALSE
-       AND l.price < o.our_price
-       -- Nobody buyable is beating us. Without this the "window" is imaginary:
-       -- a customer could still get it cheaper from someone who has stock.
-       AND NOT EXISTS (
-         SELECT 1 FROM latest l2
-         WHERE l2.product_id = o.product_id
-           AND l2.in_stock IS DISTINCT FROM FALSE
-           AND l2.price < o.our_price
-       )
-     ORDER BY o.product_id, l.price ASC
-     LIMIT $2`,
+     SELECT *, (count(*) OVER ())::int AS total
+       FROM cheapest
+      ORDER BY (our_price - their_price) / our_price DESC, product_id
+      LIMIT $2`,
     [fasciaId, limit],
   );
 
-  return rows.map((row) => {
+  const opportunities = rows.map((row) => {
     const ourPrice = Number(row.our_price);
     const theirPrice = Number(row.their_price);
     const gapAbs = Math.round((ourPrice - theirPrice) * 100) / 100;
@@ -219,4 +206,5 @@ export async function getStockOpportunities(
       currency: row.currency ?? 'GBP',
     };
   });
+  return { total: rows[0]?.total ?? 0, opportunities };
 }

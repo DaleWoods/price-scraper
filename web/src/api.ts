@@ -4,11 +4,22 @@ export interface Product {
   brand: string;
   product_name: string;
   ean_mpn: string | null;
-  /** Null until a price file supplies it — the catalogue export carries no prices. */
+  gtin?: string | null;
+  mpn?: string | null;
+  /** Null when the site has no live price for it: out of stock, or none in the feed. */
   our_price: number | null;
   /** Our pre-promotion price, and whether the live price is a reduction. */
   our_was_price?: number | null;
   our_on_sale?: boolean | null;
+  /** false: this site lists it as out of stock. null: not known. */
+  our_in_stock?: boolean | null;
+  /** Out of stock: what the site still shows as its price. */
+  our_out_of_stock_price?: number | null;
+  /** How soon it arrives, as our product page says it, and that in days. */
+  our_lead_text?: string | null;
+  our_lead_days?: number | null;
+  /** 'manual': typed in or looked up, and in none of our feeds. */
+  source?: 'feed' | 'manual';
   currency: string;
   category: string | null;
   our_product_url: string | null;
@@ -36,44 +47,73 @@ export interface RowCompetitorPrice {
   inStock: boolean | null;
   position: PricePosition | null;
   basis: ComparisonBasis;
+  /** Our price minus theirs, and that as a share of ours. */
   deltaAbs: number | null;
   deltaPct: number | null;
+  /** How soon it arrives, as their page says it, and that in days. */
+  leadText: string | null;
+  leadDays: number | null;
   observedAt: string;
   /** The competitor page the price was read from. */
   sourceUrl: string | null;
 }
 
+/**
+ * Where one product stands, as one of nine facts. Every product is exactly one
+ * of them. What each means, in words, is in standing.ts.
+ */
+export type Standing =
+  | 'higher'
+  | 'equal'
+  | 'lower'
+  | 'unavailable'
+  | 'listed'
+  | 'ours_out_of_stock'
+  | 'no_price'
+  | 'not_sold'
+  | 'not_checked';
+
+/** A check in progress can also be waiting for an answer, or not have got one. */
+export type LookupStanding = Standing | 'checking' | 'could_not_check';
+
 export interface ComparisonRow {
   product: Product;
+  standing: Standing;
+  /** The cheapest competitor that has it in stock. */
   bestCompetitorPrice: number | null;
+  bestCompetitorId: number | null;
   bestCompetitorName: string | null;
-  position: PricePosition | null;
+  observedAt: string | null;
+  /** Our live price minus theirs. Null unless both can be bought today. */
   deltaAbs: number | null;
   deltaPct: number | null;
-  observedAt: string | null;
-  ourPriceMissing: boolean;
   /** Every competitor carrying a price for this product, not just the cheapest. */
   competitors: RowCompetitorPrice[];
-  matchStatus: { confirmed: number; pending: number };
-  /** Priced by a competitor; looked for everywhere and sold by none; or not looked for yet. */
-  compareStatus?: 'priced' | 'not_sold' | 'not_checked';
+  /** Competitors that list it but whose page has not given a price. */
+  listedNoPrice: { competitorId: number; url: string }[];
+  /** Competitors whose last check of it failed, and what went wrong. */
+  couldNotCheck: { competitorId: number; reason: string | null }[];
+  /** Competitors it has been looked for at, by id. */
+  lookedFor: number[];
+}
+
+/** A competitor that is switched on: one column of the table. */
+export interface WatchedCompetitor {
+  id: number;
+  name: string;
+  slug: string;
+  hasLogo: boolean;
 }
 
 export interface ComparisonResponse {
   rows: ComparisonRow[];
+  /** How many products are being shown, of which `rows` is the first page. */
   total: number;
-  summary: {
-    products: number;
-    withCompetitorPrice: number;
-    lower: number;
-    equal: number;
-    higher: number;
-    unmatched: number;
-    notSold?: number;
-    notChecked?: number;
-    awaitingOurPrice: number;
-    matchCoveragePct: number;
-  };
+  /** How many the site, brand, category and search select, in whichever state. */
+  products: number;
+  /** How many of those are in each state. They add up to `products`. */
+  counts: Record<Standing, number>;
+  competitors: WatchedCompetitor[];
 }
 
 export interface MatchEvidence {
@@ -132,15 +172,8 @@ export interface ProductHistoryEntry {
   observed_at: string;
 }
 
-export type CoverageStatus =
-  | 'priced'
-  | 'matched_awaiting_price'
-  | 'pending_review'
-  | 'not_listed'
-  | 'not_stocked'
-  | 'rejected'
-  | 'error'
-  | 'not_scanned';
+/** What one competitor has for one product. */
+export type CoverageStatus = 'priced' | 'listed' | 'not_sold' | 'could_not_check' | 'not_checked';
 
 export interface CoverageEntry {
   competitorId: number;
@@ -148,19 +181,14 @@ export interface CoverageEntry {
   competitorSlug: string;
   competitorHasLogo: boolean;
   status: CoverageStatus;
-  price: number | null;
-  wasPrice: number | null;
-  inStock: boolean | null;
-  position: PricePosition | null;
-  sourceUrl: string | null;
-  observedAt: string | null;
+  /** Why there is no price, in a sentence. Null when there is one. */
   reason: string | null;
-  lastScannedAt: string | null;
+  url: string | null;
+  lastCheckedAt: string | null;
 }
 
 export interface ProductCoverage {
   competitors: CoverageEntry[];
-  notSoldAnywhere: boolean;
 }
 
 /** Configurable thresholds that decide which alerts are worth raising (Spec §5.5). */
@@ -212,7 +240,7 @@ export interface CatalogueRow {
   productUrls: number;
   /** Of those, read at least once. */
   read: number;
-  /** Pages read that turned out to be a product with a price. */
+  /** Pages read that turned out to be a product. */
   products: number;
   withGtin: number;
   withMpn: number;
@@ -308,7 +336,7 @@ export interface BasisSplit {
   higherPct: number;
 }
 
-/** A live product nothing has compared yet. */
+/** A product we price and no competitor does. */
 export interface CoverageGap {
   productId: number;
   internalSku: string;
@@ -320,8 +348,7 @@ export interface CoverageGap {
   currency: string;
   firstSeenAt: string;
   ageDays: number;
-  reason: 'never_discovered' | 'awaiting_review' | 'matched_but_unpriced';
-  pendingMatches: number;
+  standing: Standing;
 }
 
 export interface CoverageGapReport {
@@ -591,15 +618,13 @@ export interface FeedImportResult {
 export interface SystemStatus {
   catalogue: {
     products: number;
-    withPrice: number;
-    awaitingPrice: number;
     brands: number;
     lastImportedAt: string | null;
     delisted: number;
   };
   competitors: { total: number; enabled: number; withLogo: number };
-  fasciaCoverage: { code: string; name: string; priced: number; missing: number }[];
-  matching: { confirmed: number; pending: number; rejected: number; productsMatched: number };
+  fasciaCoverage: { code: string; name: string; priced: number }[];
+  matching: { productsMatched: number };
   observations: { total: number; lastObservedAt: string | null };
   runs: { total: number; lastRunAt: string | null; lastRunStatus: string | null };
   schema: { migrations: string[]; appliedAt: string | null };
@@ -622,7 +647,10 @@ export interface RunProgressCompetitor {
   stage: 'waiting' | 'repricing' | 'reading' | 'searching' | 'matching' | 'pricing' | 'done' | 'failed';
   pagesRead: number;
   pagesTotal: number;
+  /** Products found there for the first time by this check. */
   matched: number;
+  /** Products whose price there this check has read. */
+  priced: number;
   pricesChecked?: number;
   pricesTotal?: number;
   note: string | null;
@@ -772,6 +800,7 @@ export interface LookupResult {
     sku: string;
     name: string;
     brand: string;
+    category: string | null;
     mpn: string | null;
     gtin: string | null;
     url: string | null;
@@ -789,6 +818,9 @@ export interface LookupResult {
   running: boolean;
   checkedAt: string | null;
   competitors: LookupCompetitor[];
+  standing: LookupStanding;
+  /** The cheapest competitor that has it in stock, and our price minus theirs. */
+  cheapest: { slug: string; name: string; price: number; deltaAbs: number | null; deltaPct: number | null } | null;
 }
 
 export interface RecentLookup {
@@ -857,11 +889,7 @@ export const api = {
   productHistory: (productId: number) =>
     request<{ observations: ProductHistoryEntry[] }>(`/api/products/${productId}/history`),
 
-  productCoverage: (productId: number, ourPrice?: number | null) =>
-    request<ProductCoverage>(
-      `/api/products/${productId}/coverage${ourPrice != null ? `?ourPrice=${ourPrice}` : ''}`,
-    ),
-
+  productCoverage: (productId: number) => request<ProductCoverage>(`/api/products/${productId}/coverage`),
 
   deleteRun: (id: number) =>
     request<{ deleted: number; observationsKept: number }>(`/api/runs/${id}`, { method: 'DELETE' }),
@@ -956,7 +984,7 @@ export const api = {
     request<EvidenceBasis>(`/api/report/evidence${fascia ? `?fascia=${fascia}` : ''}`),
 
   stockOpportunities: (fascia?: string) =>
-    request<{ opportunities: StockOpportunity[] }>(
+    request<{ total: number; opportunities: StockOpportunity[] }>(
       `/api/report/stock-opportunities${fascia ? `?fascia=${fascia}` : ''}`,
     ),
 

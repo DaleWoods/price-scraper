@@ -52,6 +52,28 @@ function toListing(row: CatalogueRow): CandidateListing {
   };
 }
 
+/**
+ * What is already held of these pages, so that a search for one product need
+ * not ask the competitor for them again: what each says, or null for one that
+ * has gone or has no product on it. A page left out has to be opened.
+ *
+ * Who made a product, and its barcode, do not change from week to week, so a
+ * page read this month will do — unless it gave us nothing to compare. The
+ * reading of pages improves, and one read some time ago may give more today.
+ */
+export async function pagesHeld(competitorId: number, urls: string[]): Promise<Map<string, CandidateListing | null>> {
+  if (urls.length === 0) return new Map();
+  const { rows } = await query<CatalogueRow & { status: string }>(
+    `SELECT * FROM competitor_products
+      WHERE competitor_id = $1 AND url = ANY($2::text[]) AND status <> 'error'
+        AND (fetched_at > now() - interval '7 days'
+             OR (fetched_at > now() - interval '30 days'
+                 AND (status <> 'ok' OR coalesce(gtin, mpn, sku) IS NOT NULL)))`,
+    [competitorId, urls],
+  );
+  return new Map(rows.map((row) => [row.url, row.status === 'ok' ? toListing(row) : null]));
+}
+
 export interface CatalogueMatchResult {
   /** Pairs found by barcode or manufacturer reference. */
   byIdentifier: number;

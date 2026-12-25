@@ -7,6 +7,7 @@ import { ScrapeError } from './errors.js';
 import type { ExtractedListing } from './extract.js';
 import { fetchAndExtract } from './fetchAndExtract.js';
 import type { FetchedPage } from './fetcher.js';
+import { Refusals, REFUSALS_BEFORE_STOPPING } from './refusals.js';
 import { slugWords } from './sitemap.js';
 
 /**
@@ -21,9 +22,18 @@ import { slugWords } from './sitemap.js';
  * they publish, at a polite pace. After that a run only reads pages that are
  * new in their sitemap, a slice of the oldest ones to keep the rest honest,
  * and anything that failed last time.
+ *
+ * Whether it is all of them matters as much as what they say: "they do not
+ * sell it" is only true once their pages have been read (see rangeRead).
  */
 
 export type CatalogueStatus = 'ok' | 'not_product' | 'gone' | 'error';
+
+/**
+ * How long a page counts as one they list after it was last seen in their
+ * sitemap or linked from another of their pages.
+ */
+export const PAGE_LISTED_DAYS = 14;
 
 export interface CatalogueHarvestOptions {
   runId?: number | null;
@@ -35,10 +45,14 @@ export interface CatalogueHarvestOptions {
   onPage?: (status: CatalogueStatus) => void | Promise<void>;
   /** Told how many pages this harvest means to read, before it starts. */
   onQueue?: (pages: number) => void;
+  /** Told of more pages to read, found while reading the first. */
+  onMore?: (pages: number) => void;
   /** Read only pages whose address matches, e.g. one brand's (see brandUrlPattern). */
   only?: RegExp;
   /** Read only pages never read before (and last night's failures): no refreshing. */
   unreadOnly?: boolean;
+  /** Shared with whatever else asks this competitor for pages in the same check. */
+  refusals?: Refusals;
 }
 
 /**
@@ -67,6 +81,8 @@ export interface CatalogueHarvestResult {
   /** Pages we attempted this time. */
   attempted: number;
   products: number;
+  /** Of those, the ones that say what they are and show no price. */
+  unpriced: number;
   notProducts: number;
   gone: number;
   errors: number;
@@ -77,9 +93,6 @@ export interface CatalogueHarvestResult {
   detail: string | null;
 }
 
-/** A run of refusals this long means the site is turning us away, not hiccuping. */
-const BLOCK_STREAK_LIMIT = 5;
-
 /**
  * How many plain-HTTP successes, with no page having needed a browser, before
  * we stop offering unreadable pages to the browser at all.
@@ -89,6 +102,12 @@ const BLOCK_STREAK_LIMIT = 5;
  * never a price on it — the most expensive possible way to learn nothing.
  */
 const HTTP_PROVEN_AFTER = 20;
+
+/** How many times over the pages found while reading are themselves read. */
+const EXTRA_ROUNDS = 10;
+
+/** Up to this many failed pages are asked for once more at the end of a reading. */
+const FAILURES_TRIED_AGAIN = 50;
 
 /**
  * Does this URL look like a product page?
@@ -165,7 +184,8 @@ interface QueueRow {
  *
  *   1. never read, address mentions a brand we sell;
  *   2. never read, everything else;
- *   3. failed last time (after 20 hours, so a bad night is retried the next);
+ *   3. failed last time (after 20 hours, so a bad night is retried the next;
+ *      after one, when somebody is waiting for the answer);
  *   4. the oldest slice of pages already read, so the whole catalogue is
  *      re-checked over `CATALOGUE_REFRESH_DAYS` rather than all on one night;
  *   5. pages that were not products or had gone, once a month, in case that
@@ -184,9 +204,9 @@ async function buildQueue(
      WHERE u.competitor_id = $1
        -- Dropped from their sitemap a fortnight ago or more: no longer a page
        -- they are asking crawlers to read.
-       AND u.last_seen_at > now() - interval '14 days'
+       AND u.last_seen_at > now() - make_interval(days => $2)
      ORDER BY cp.fetched_at NULLS FIRST, u.id`,
-    [competitor.id],
+    [competitor.id, PAGE_LISTED_DAYS],
   );
 
   const candidates = rows.filter(
@@ -211,7 +231,7 @@ async function buildQueue(
       if (brandPattern?.test(row.url)) unreadBranded.push(row.url);
       else unreadOther.push(row.url);
     } else if (row.status === 'error') {
-      if (age(row) > 20 * HOUR) failed.push(row.url);
+      if (age(row) > (unreadOnly ? HOUR : 20 * HOUR)) failed.push(row.url);
     } else if (row.status === 'ok') {
       okCount += 1;
       if (age(row) > DAY) stale.push(row.url);
@@ -276,13 +296,36 @@ export async function recordCatalogueListing(
   );
 }
 
-async function recordCatalogueFailure(
-  competitorId: number,
-  url: string,
-  status: Exclude<CatalogueStatus, 'ok'>,
-  errorKind: string,
-  message: string,
-): Promise<void> {
+/**
+ * Store what became of a page that gave no price, and say which it was.
+ *
+ * Most have gone, or are not products at all. But a page can name a product by
+ * its barcode or reference and show no price for it: price on request, or a
+ * line not on sale yet. That is a product page like any other, kept without a
+ * price. It used to be put down as no product at all, so a product of ours on
+ * such a page was reported as "not sold here" when they do list it.
+ */
+export async function recordCatalogueFailure(competitorId: number, url: string, err: unknown): Promise<CatalogueStatus> {
+  const kind = err instanceof ScrapeError ? err.kind : 'unknown';
+  const message = (err as Error).message.slice(0, 500);
+  const product = err instanceof ScrapeError ? err.product : undefined;
+
+  if (product) {
+    await query(
+      `INSERT INTO competitor_products (competitor_id, url, status, title, brand, gtin, mpn, sku, error_kind, error)
+       VALUES ($1, $2, 'ok', $3, $4, $5, $6, $7, $8, $9)
+       ON CONFLICT (competitor_id, url) DO UPDATE SET
+         status = 'ok', title = EXCLUDED.title, brand = EXCLUDED.brand, gtin = EXCLUDED.gtin,
+         mpn = EXCLUDED.mpn, sku = EXCLUDED.sku, error_kind = EXCLUDED.error_kind, error = EXCLUDED.error,
+         -- Nothing read of its price on an earlier day is true of the page today.
+         price = NULL, was_price = NULL, promo = NULL, in_stock = NULL, availability_text = NULL,
+         lead_text = NULL, lead_days = NULL, fetched_at = now()`,
+      [competitorId, url, product.title, product.brand, product.gtin, product.mpn, product.sku, kind, message],
+    );
+    return 'ok';
+  }
+
+  const status = classifyFailure(kind);
   // A page that was a product yesterday and failed today keeps what we knew
   // about it — its barcode has not changed because their server hiccuped. Only
   // the status and the reason are overwritten.
@@ -292,17 +335,18 @@ async function recordCatalogueFailure(
      ON CONFLICT (competitor_id, url) DO UPDATE SET
        status = EXCLUDED.status, error_kind = EXCLUDED.error_kind, error = EXCLUDED.error,
        fetched_at = now()`,
-    [competitorId, url, status, errorKind, message.slice(0, 500)],
+    [competitorId, url, status, kind, message],
   );
+  return status;
 }
 
-/** Which bucket a failed read belongs in. */
+/** Which bucket a failed read belongs in, when the page did not say what product it was. */
 function classifyFailure(kind: string): Exclude<CatalogueStatus, 'ok'> {
   switch (kind) {
     case 'not_found':
       return 'gone';
-    // Reachable and readable, with no product on it: a category page, an
-    // article, or a listing with no price to show. Not worth re-reading soon.
+    // Reachable and readable, with no product on it: a category page, or an
+    // article. Not worth re-reading soon.
     case 'layout_changed':
     case 'no_price_found':
     case 'implausible_price':
@@ -389,6 +433,7 @@ export async function harvestCatalogue(
   const result: CatalogueHarvestResult = {
     attempted: 0,
     products: 0,
+    unpriced: 0,
     notProducts: 0,
     gone: 0,
     errors: 0,
@@ -397,38 +442,51 @@ export async function harvestCatalogue(
     detail: null,
   };
 
-  const { queue, unread } = await buildQueue(competitor, options.only ?? null, options.unreadOnly ?? false);
+  const refusals = options.refusals ?? new Refusals();
+  const only = options.only ?? null;
+  const first = await buildQueue(competitor, only, options.unreadOnly ?? false);
+  // Pages never read before, and how many of those have been read since.
+  let unread = first.unread;
+  let unreadDone = 0;
   result.remaining = unread;
   // A capped harvest means to read only up to its cap.
-  options.onQueue?.(options.maxPages != null ? Math.min(queue.length, options.maxPages) : queue.length);
-  if (queue.length === 0) return result;
+  options.onQueue?.(options.maxPages != null ? Math.min(first.queue.length, options.maxPages) : first.queue.length);
+  if (first.queue.length === 0) return result;
 
   logger.info(
     'catalogue',
-    `[${competitor.slug}] ${queue.length} page(s) to read (${unread} never read before)`,
+    `[${competitor.slug}] ${first.queue.length} page(s) to read (${unread} never read before)`,
   );
 
-  let blockStreak = 0;
   let httpSuccesses = 0;
   let browserSuccesses = 0;
-  let unreadDone = 0;
+  let linked = 0;
+  let failed: string[] = [];
+  const tried = new Set<string>();
   const linksSent = new Set<string>();
-
-  // Pages are read by as many workers as this competitor allows at once (see
-  // pagesAtOnce). The rate limiter still spaces every request to the site, so
-  // two workers mostly overlap one slow response with the next request.
-  let next = 0;
   let stop = false;
 
-  const readPage = async (index: number, url: string): Promise<void> => {
-    result.attempted += 1;
-    if (index < unread) unreadDone += 1;
+  const refused = (err?: unknown): void => {
+    stop = true;
+    result.stopped = 'blocked';
+    result.detail =
+      `${competitor.display_name} refused ${REFUSALS_BEFORE_STOPPING} pages in a row` +
+      `${err ? ` (${(err as Error).message})` : ''}. Nothing more was asked of them in this check.`;
+    logger.warn('catalogue', `[${competitor.slug}] ${result.detail}`);
+  };
+
+  const readPage = async (url: string, neverRead: boolean): Promise<void> => {
+    const again = tried.has(url);
+    tried.add(url);
+    if (!again) result.attempted += 1;
+    if (neverRead) unreadDone += 1;
     let status: CatalogueStatus;
 
     try {
       const { page, listing } = await fetchAndExtract(competitor, url, {
-        // One attempt: a page that fails is retried on the next run, which is
-        // a better use of the time than three goes at it tonight.
+        // One attempt: a page that fails is tried once more when the rest have
+        // been read, which is a better use of the time than three goes at it
+        // while the site is having a bad minute.
         maxAttempts: 1,
         // Never the paid route. Reading a catalogue is thousands of pages most
         // of which are not ours; paying to unblock them would be paying for
@@ -437,62 +495,83 @@ export async function harvestCatalogue(
         escalate: !(httpSuccesses >= HTTP_PROVEN_AFTER && browserSuccesses === 0),
       });
       await recordCatalogueListing(competitor.id, url, page, listing);
-      await rememberLinkedProducts(competitor, page, linksSent).catch(() => undefined);
+      linked += await rememberLinkedProducts(competitor, page, linksSent).catch(() => 0);
       if (page.renderedWith === 'http') httpSuccesses += 1;
       else browserSuccesses += 1;
-      blockStreak = 0;
+      refusals.note(null);
       result.products += 1;
+      if (again) result.errors -= 1;
       status = 'ok';
     } catch (err) {
-      const kind = err instanceof ScrapeError ? err.kind : 'unknown';
-      status = classifyFailure(kind);
-      await recordCatalogueFailure(competitor.id, url, status, kind, (err as Error).message);
+      status = await recordCatalogueFailure(competitor.id, url, err);
 
-      if (status === 'gone') result.gone += 1;
+      if (again && status !== 'error') result.errors -= 1;
+      if (status === 'ok') {
+        result.products += 1;
+        result.unpriced += 1;
+      } else if (status === 'gone') result.gone += 1;
       else if (status === 'not_product') result.notProducts += 1;
-      else result.errors += 1;
+      else if (!again) {
+        result.errors += 1;
+        failed.push(url);
+      }
 
       // Being turned away is the one failure that must stop the harvest. A
       // site refusing us is telling us something, and pressing on through
       // thousands more requests is how a temporary refusal becomes a ban.
-      if (kind === 'blocked') {
-        blockStreak += 1;
-        if (blockStreak >= BLOCK_STREAK_LIMIT && !stop) {
+      refusals.note(err);
+      if (refusals.stopped && !stop) refused(err);
+    }
+
+    // A page tried again has already been counted.
+    if (!again) await options.onPage?.(status);
+  };
+
+  // Pages are read by as many workers as this competitor allows at once (see
+  // pagesAtOnce). The rate limiter still spaces every request to the site, so
+  // two workers mostly overlap one slow response with the next request.
+  const readAll = async (queue: string[], neverRead: number): Promise<void> => {
+    let next = 0;
+    const worker = async (): Promise<void> => {
+      while (!stop) {
+        if (options.maxPages != null && result.attempted >= options.maxPages) {
           stop = true;
-          result.stopped = 'blocked';
-          result.detail =
-            `${competitor.display_name} refused ${BLOCK_STREAK_LIMIT} pages in a row ` +
-            `(${(err as Error).message}). Stopped reading their catalogue for this run.`;
-          logger.warn('catalogue', `[${competitor.slug}] ${result.detail}`);
+          result.stopped ??= 'page_cap';
+          return;
         }
-      } else {
-        blockStreak = 0;
+        if (options.deadline != null && Date.now() > options.deadline) {
+          stop = true;
+          result.stopped ??= 'deadline';
+          return;
+        }
+        const index = next;
+        next += 1;
+        if (index >= queue.length) return;
+        await readPage(queue[index]!, index < neverRead);
       }
-    }
-
-    await options.onPage?.(status);
+    };
+    await Promise.all(Array.from({ length: Math.min(pagesAtOnce(competitor), queue.length) }, worker));
   };
 
-  const worker = async (): Promise<void> => {
-    while (!stop) {
-      if (options.maxPages != null && result.attempted >= options.maxPages) {
-        stop = true;
-        result.stopped ??= 'page_cap';
-        return;
-      }
-      if (options.deadline != null && Date.now() > options.deadline) {
-        stop = true;
-        result.stopped ??= 'deadline';
-        return;
-      }
-      const index = next;
-      next += 1;
-      if (index >= queue.length) return;
-      await readPage(index, queue[index]!);
-    }
-  };
+  if (refusals.stopped) refused();
+  await readAll(first.queue, first.unread);
 
-  await Promise.all(Array.from({ length: Math.min(pagesAtOnce(competitor), queue.length) }, worker));
+  // The pages just read link to others their sitemap leaves out, and those
+  // may link to more; and a page that failed may only have been slow. All of
+  // them are read now rather than left for another night, so that one check is
+  // enough to have read everything they list.
+  for (let round = 0; round < EXTRA_ROUNDS && !stop && (linked > 0 || failed.length > 0); round += 1) {
+    const found = linked > 0 ? (await buildQueue(competitor, only, true)).queue.filter((url) => !tried.has(url)) : [];
+    // Many failures are the site having trouble, not a few slow pages: asking
+    // for all of them again would only add to it.
+    const again = failed.length <= FAILURES_TRIED_AGAIN ? failed : [];
+    linked = 0;
+    failed = [];
+    if (found.length + again.length === 0) break;
+    unread += found.length;
+    if (found.length > 0) options.onMore?.(found.length);
+    await readAll([...found, ...again], found.length);
+  }
 
   result.remaining = Math.max(0, unread - unreadDone);
   logger.info(
@@ -503,6 +582,36 @@ export async function harvestCatalogue(
       (result.stopped ? ` (stopped: ${result.stopped})` : ''),
   );
   return result;
+}
+
+/**
+ * Have the product pages this competitor lists been read — all of them, or all
+ * of one brand's?
+ *
+ * Only then can "they do not sell it" be said of a product that matched none
+ * of them. One page in fifty may be missing: on a site of thousands a few
+ * always fail to open, and those are tried again the next time.
+ */
+export async function rangeRead(
+  competitor: Competitor,
+  only: RegExp | null = null,
+): Promise<{ complete: boolean; pages: number; missing: number }> {
+  const { rows } = await query<{ url: string; missing: boolean }>(
+    `SELECT u.url, (cp.status IS NULL OR cp.status = 'error') AS missing
+       FROM competitor_urls u
+       LEFT JOIN competitor_products cp ON cp.competitor_id = u.competitor_id AND cp.url = u.url
+      WHERE u.competitor_id = $1 AND u.last_seen_at > now() - make_interval(days => $2)`,
+    [competitor.id, PAGE_LISTED_DAYS],
+  );
+  const products = rows.filter((row) => isProductUrl(competitor, row.url));
+  const wanted = only ? products.filter((row) => only.test(new URL(row.url).pathname)) : products;
+  const missing = wanted.filter((row) => row.missing).length;
+  return {
+    // None of their pages known at all is not the same as none for this brand.
+    complete: products.length > 0 && missing <= wanted.length / 50,
+    pages: wanted.length,
+    missing,
+  };
 }
 
 export interface CatalogueCoverage {
@@ -523,8 +632,8 @@ export async function catalogueCoverage(competitors: Competitor[]): Promise<Cata
   for (const competitor of competitors) {
     const { rows: urls } = await query<{ url: string }>(
       `SELECT url FROM competitor_urls
-       WHERE competitor_id = $1 AND last_seen_at > now() - interval '14 days'`,
-      [competitor.id],
+       WHERE competitor_id = $1 AND last_seen_at > now() - make_interval(days => $2)`,
+      [competitor.id, PAGE_LISTED_DAYS],
     );
     const { rows } = await query<{
       read: number;

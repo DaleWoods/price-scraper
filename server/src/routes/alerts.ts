@@ -27,7 +27,10 @@ alertsRouter.get('/', async (req, res, next) => {
 
     const limit = Math.min(Number.parseInt(String(req.query.limit ?? '100'), 10) || 100, 500);
     const params: unknown[] = [];
-    const conditions: string[] = [];
+    // An alert about a competitor that has been switched off is about a price
+    // nobody is reading any more. It is kept, and shows again if they are
+    // switched back on.
+    const conditions: string[] = ['c.enabled'];
     if (state !== 'all') {
       params.push(state);
       conditions.push(`a.state = $${params.length}`);
@@ -36,7 +39,7 @@ alertsRouter.get('/', async (req, res, next) => {
       params.push(type);
       conditions.push(`a.type = $${params.length}`);
     }
-    const where = conditions.length > 0 ? `WHERE ${conditions.join(' AND ')}` : '';
+    const where = `WHERE ${conditions.join(' AND ')}`;
 
     const { rows } = await query(
       `SELECT a.*, count(*) OVER () AS total_count,

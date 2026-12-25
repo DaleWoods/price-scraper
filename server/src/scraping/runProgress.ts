@@ -29,8 +29,10 @@ export interface CompetitorProgress {
    */
   pagesRead: number;
   pagesTotal: number;
-  /** Our products found at this competitor by this run. */
+  /** Our products found at this competitor for the first time by this run. */
   matched: number;
+  /** Our products whose price here this run has read. */
+  priced: number;
   /** Products already matched here whose price has been re-read, of how many. */
   pricesChecked: number;
   pricesTotal: number;
@@ -70,6 +72,7 @@ export function beginRunProgress(
       pagesRead: 0,
       pagesTotal: 0,
       matched: 0,
+      priced: 0,
       pricesChecked: 0,
       pricesTotal: 0,
       note: null,

@@ -62,8 +62,8 @@ describe('starting afresh', { skip: !DATABASE_URL && 'DATABASE_URL not set' }, (
     await query('DELETE FROM competitors WHERE slug = $1', [slug]);
 
     const { rows: product } = await query<{ id: number }>(
-      `INSERT INTO products (internal_sku, brand, product_name, source, looked_up_at, compared_at)
-       VALUES ($1, 'B', 'Afresh Watch', 'manual', now(), now()) RETURNING id`,
+      `INSERT INTO products (internal_sku, brand, product_name, source, looked_up_at, compared_at, looked_for)
+       VALUES ($1, 'B', 'Afresh Watch', 'manual', now(), now(), '{1}') RETURNING id`,
       [sku],
     );
     productId = product[0]!.id;
@@ -116,6 +116,9 @@ describe('starting afresh', { skip: !DATABASE_URL && 'DATABASE_URL not set' }, (
     // Kept: the product and our price for it, but no longer marked as checked.
     assert.equal(await count('products WHERE id = $1', [productId]), 1);
     assert.equal(await count('fascia_prices WHERE product_id = $1', [productId]), 1);
-    assert.equal(await count('products WHERE id = $1 AND looked_up_at IS NULL AND compared_at IS NULL', [productId]), 1);
+    assert.equal(
+      await count(`products WHERE id = $1 AND looked_up_at IS NULL AND compared_at IS NULL AND looked_for = '{}'`, [productId]),
+      1,
+    );
   });
 });

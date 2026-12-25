@@ -3,6 +3,7 @@ import {
   api,
   ApiError,
   formatDateTime,
+  relativeTime,
   type BlockDiagnosis,
   type Competitor,
   type CompetitorVerification,
@@ -60,9 +61,7 @@ export function AdminPage() {
   return (
     <div className="page">
       <p className="page__intro">
-        Setup and housekeeping: what is in the database, which competitors we watch, and whether
-        their sites can be read at all. Nothing here runs a scrape or changes a price — the one
-        page that fetches anything is the URL tester, and it stores nothing.
+        Setup and housekeeping, for whoever looks after the app. Everyday work is on Check prices and All products.
       </p>
 
       {error && (
@@ -88,10 +87,10 @@ export function AdminPage() {
       <VerificationSection competitors={competitors} toast={toast} />
       <UrlTesterSection competitors={competitors} />
 
-      <Alert tone="warn" title="Before enabling a new competitor">
-        Review that retailer's terms of use and confirm sign-off, tune the selectors with the tester
-        above, and start with a small product limit. If a site actively blocks automated access, treat
-        that as a signal to drop the source — not something to work around.
+      <Alert tone="warn" title="Before switching on another competitor">
+        Read that retailer's terms of use and get it agreed first. Then use the two panels above to see that their site
+        can be read, and try a few products from Check history. If a site turns automated reading away, the answer is to
+        leave it out, not to find a way round.
       </Alert>
     </div>
   );
@@ -152,7 +151,7 @@ function CompetitorsSection({
   const toggle = async (competitor: Competitor) => {
     try {
       await api.toggleCompetitor(competitor.slug, !competitor.enabled);
-      toast(`${competitor.display_name} ${competitor.enabled ? 'disabled' : 'enabled'}.`, 'ok');
+      toast(`${competitor.display_name} switched ${competitor.enabled ? 'off' : 'on'}.`, 'ok');
       await onChange();
     } catch (err) {
       toast(err instanceof ApiError ? err.message : 'Could not update that competitor', 'error');
@@ -162,10 +161,10 @@ function CompetitorsSection({
   const sync = async () => {
     try {
       const response = await api.syncCompetitors();
-      toast(`Synced ${response.synced.length} competitor definition(s) from config.`, 'ok');
+      toast(`Reloaded the settings of ${response.synced.length} competitors.`, 'ok');
       await onChange();
     } catch (err) {
-      toast(err instanceof ApiError ? err.message : 'Sync failed', 'error');
+      toast(err instanceof ApiError ? err.message : 'Could not reload the settings', 'error');
     }
   };
 
@@ -176,9 +175,9 @@ function CompetitorsSection({
       title="Competitors"
       subtitle={
         loading
-          ? 'Defined in the competitors directory — adding one is a config file plus a sync'
-          : `Defined in the competitors directory — adding one is a config file plus a sync. ` +
-            `${withLogo} of ${competitors.length} have a logo; the rest show a monogram.`
+          ? 'Which ones are checked'
+          : `${competitors.filter((competitor) => competitor.enabled).length} of ${competitors.length} are switched on. ` +
+            `Switching one off hides its prices and stops checking it, and keeps what was recorded`
       }
       actions={
         <>
@@ -191,7 +190,7 @@ function CompetitorsSection({
             {fetchingLogos ? 'Fetching…' : 'Fetch logos'}
           </button>
           <button type="button" className="btn btn--sm" onClick={() => void sync()}>
-            Re-sync from config
+            Reload settings
           </button>
         </>
       }
@@ -206,9 +205,8 @@ function CompetitorsSection({
               <tr>
                 <th>Competitor</th>
                 <th>Logo</th>
-                <th>Base URL</th>
+                <th>Website</th>
                 <th>Brands</th>
-                <th>Cadence</th>
                 <th>Status</th>
                 <th />
               </tr>
@@ -232,7 +230,7 @@ function CompetitorsSection({
                   </td>
                   <td className="xs muted" style={{ maxWidth: 190 }}>
                     {!competitor.has_logo ? (
-                      'Monogram'
+                      'None'
                     ) : (
                       <div className="row-actions">
                         <span>
@@ -264,15 +262,14 @@ function CompetitorsSection({
                   <td className="xs muted" style={{ maxWidth: 260 }}>
                     {competitor.brands.length === 0 ? 'All brands' : competitor.brands.join(', ')}
                   </td>
-                  <td className="small muted">{competitor.scrape_frequency}</td>
                   <td>
                     <span className={`badge badge--${competitor.enabled ? 'lower' : 'neutral'}`}>
-                      {competitor.enabled ? 'Enabled' : 'Disabled'}
+                      {competitor.enabled ? 'On' : 'Off'}
                     </span>
                   </td>
                   <td className="num">
                     <button type="button" className="btn btn--sm" onClick={() => void toggle(competitor)}>
-                      {competitor.enabled ? 'Disable' : 'Enable'}
+                      {competitor.enabled ? 'Switch off' : 'Switch on'}
                     </button>
                   </td>
                 </tr>
@@ -280,15 +277,18 @@ function CompetitorsSection({
             </tbody>
           </table>
           <p className="small muted" style={{ padding: 'var(--sp-4)', margin: 0 }}>
-            Click a badge to upload or replace a logo — PNG, SVG, JPEG, WebP, GIF or ICO, up to
-            2MB. <strong>Fetch logos</strong> pulls them from each retailer's own site, which needs
-            outbound access to those domains. A monogram is a working state, not a gap to fill.
+            Click a competitor's badge to upload a logo (PNG, SVG, JPEG, WebP, GIF or ICO, up to 2 MB), or{' '}
+            <strong>Fetch logos</strong> to take them from their own sites. {withLogo} of {competitors.length} have one;
+            the rest show their initials. Adding a competitor needs a developer: it is a settings file in the code, and{' '}
+            <strong>Reload settings</strong> picks up a change to it.
           </p>
         </div>
       )}
     </Card>
   );
 }
+
+const RUN_OUTCOME: Record<string, string> = { completed: 'Finished', running: 'Still running', failed: 'Failed' };
 
 function SystemStatusSection({
   status,
@@ -299,92 +299,52 @@ function SystemStatusSection({
 }) {
   if (loading || !status) {
     return (
-      <Card title="System status" subtitle="What is actually in the database">
+      <Card title="System status" subtitle="What the app is holding">
         <TableSkeleton rows={3} />
       </Card>
     );
   }
 
+  const count = (value: number) => value.toLocaleString('en-GB');
+  const { catalogue, matching, runs } = status;
+
   return (
     <>
       <div className="stat-grid">
+        <Stat label="Products on sale" value={count(catalogue.products)} tone="accent" icon="◆" meta={`${count(catalogue.brands)} brands`} />
         <Stat
-          label="Products"
-          value={status.catalogue.products}
-          tone="accent"
-          icon="◆"
-          meta={`${status.catalogue.brands} brand(s)`}
+          label="Found at a competitor"
+          value={count(matching.productsMatched)}
+          tone="info"
+          icon="✓"
+          meta={catalogue.products > 0 ? `${((matching.productsMatched / catalogue.products) * 100).toFixed(0)}% of them` : undefined}
         />
         <Stat
-          label="Priced at every site"
-          value={
-            status.fasciaCoverage.length === 0
-              ? 0
-              : Math.min(...status.fasciaCoverage.map((f) => f.priced))
-          }
-          tone={status.fasciaCoverage.some((f) => f.missing > 0) ? 'info' : 'lower'}
-          icon="£"
-          meta={
-            status.fasciaCoverage.some((f) => f.missing > 0)
-              ? 'Coverage differs by site — see below'
-              : 'Every site has a price for all products'
-          }
-        />
-        <Stat
-          label="Competitors"
-          value={`${status.competitors.enabled} / ${status.competitors.total}`}
+          label="Competitors switched on"
+          value={status.competitors.enabled}
           tone="accent"
           icon="🏬"
-          meta="Enabled for scraping"
+          meta={`of ${status.competitors.total} set up`}
         />
         <Stat
-          label="Confirmed matches"
-          value={status.matching.confirmed}
-          tone={status.matching.pending > 0 ? 'higher' : 'equal'}
-          icon={status.matching.pending > 0 ? '▲' : '✓'}
-          meta={
-            status.matching.pending > 0
-              ? `${status.matching.pending} awaiting review`
-              : 'Nothing awaiting review'
-          }
+          label="Last check started"
+          value={runs.lastRunAt ? relativeTime(runs.lastRunAt) : 'Never'}
+          tone={runs.lastRunStatus === 'failed' ? 'higher' : 'info'}
+          icon={runs.lastRunStatus === 'failed' ? '⛔' : '🕑'}
+          meta={runs.lastRunStatus ? (RUN_OUTCOME[runs.lastRunStatus] ?? runs.lastRunStatus) : undefined}
         />
       </div>
 
-      <Card title="System status" subtitle="What is actually in the database">
+      <Card title="System status" subtitle="What the app is holding">
         <div className="spec-grid">
-          <Detail label="Catalogue last updated" value={formatWhen(status.catalogue.lastImportedAt)} />
-          <Detail
-            label="Products with a confirmed match"
-            value={`${status.matching.productsMatched} of ${status.catalogue.products}`}
-          />
-          <Detail label="Rejected matches" value={String(status.matching.rejected)} />
-          <Detail label="Price observations" value={String(status.observations.total)} />
-          <Detail label="Last observation" value={formatWhen(status.observations.lastObservedAt)} />
-          <Detail
-            label="Scrape runs"
-            value={
-              status.runs.total === 0
-                ? 'None yet'
-                : `${status.runs.total} (last ${status.runs.lastRunStatus ?? 'unknown'})`
-            }
-          />
-          <Detail label="Last run" value={formatWhen(status.runs.lastRunAt)} />
-          <Detail label="Competitors with a logo" value={String(status.competitors.withLogo)} />
+          <Detail label="Our products last updated" value={formatWhen(catalogue.lastImportedAt)} />
           {status.fasciaCoverage.map((f) => (
-            <Detail
-              key={f.code}
-              label={`${f.name} priced`}
-              value={f.missing > 0 ? `${f.priced} (${f.missing} without)` : `${f.priced} — complete`}
-            />
+            <Detail key={f.code} label={f.name} value={`${count(f.priced)} product${f.priced === 1 ? '' : 's'} with a price`} />
           ))}
-          <Detail
-            label="Delisted products"
-            value={
-              status.catalogue.delisted === 0
-                ? 'None'
-                : `${status.catalogue.delisted} (not scanned)`
-            }
-          />
+          <Detail label="On sale at none of our sites" value={`${count(catalogue.delisted)} — not checked`} />
+          <Detail label="Competitor prices recorded" value={count(status.observations.total)} />
+          <Detail label="Last price read" value={formatWhen(status.observations.lastObservedAt)} />
+          <Detail label="Checks in the history" value={count(runs.total)} />
           {status.server && (
             <Detail
               label="Server memory"
@@ -399,7 +359,7 @@ function SystemStatusSection({
 
         <details style={{ marginTop: 'var(--sp-4)' }}>
           <summary className="small muted" style={{ cursor: 'pointer' }}>
-            {status.schema.migrations.length} database migration(s) applied
+            {status.schema.migrations.length} database updates applied
           </summary>
           <ul className="small mono muted" style={{ margin: 'var(--sp-2) 0 0', paddingLeft: 18 }}>
             {status.schema.migrations.map((migration) => (
@@ -443,12 +403,12 @@ function hostOf(url: string): string {
  * pages when search is disallowed.
  */
 /**
- * What is worth raising an alert about (Spec §5.5).
+ * How big a difference has to be to raise an alert.
  *
- * The undercut thresholds are ANDed, and both default to zero — so out of the
- * box every undercut alerts, and setting just one of them applies just that
- * one. The form says so, because "or" is the more natural reading of two
- * fields side by side and getting it wrong means silently missing alerts.
+ * Both of the "they're cheaper by" figures have to be met, and both default to
+ * zero, so out of the box every one raises an alert, and setting just one of
+ * them applies just that one. The form says so, because "or" is the more
+ * natural reading of two fields side by side.
  */
 function AlertSettingsSection({
   toast,
@@ -470,9 +430,9 @@ function AlertSettingsSection({
     setSaving(true);
     try {
       setSettings(await api.saveAlertSettings(settings));
-      toast('Alert thresholds saved.', 'ok');
+      toast('Alert settings saved.', 'ok');
     } catch (err) {
-      toast(err instanceof ApiError ? err.message : 'Could not save thresholds', 'error');
+      toast(err instanceof ApiError ? err.message : 'Could not save the alert settings', 'error');
     } finally {
       setSaving(false);
     }
@@ -483,8 +443,8 @@ function AlertSettingsSection({
 
   return (
     <Card
-      title="Alert thresholds"
-      subtitle="How big a difference has to be before anyone is told about it"
+      title="Alerts"
+      subtitle="How big a difference has to be before it appears on the Alerts page"
       actions={
         <button
           type="button"
@@ -505,7 +465,7 @@ function AlertSettingsSection({
           <div className="filter-bar">
             <div className="field">
               <label className="label" htmlFor="undercut-pct">
-                Undercut at least (%)
+                They're cheaper by at least (%)
               </label>
               <input
                 id="undercut-pct"
@@ -536,7 +496,7 @@ function AlertSettingsSection({
             </div>
             <div className="field">
               <label className="label" htmlFor="drop-pct">
-                Price drop at least (%)
+                They dropped their price by at least (%)
               </label>
               <input
                 id="drop-pct"
@@ -559,7 +519,7 @@ function AlertSettingsSection({
                   checked={settings.priceDropEnabled}
                   onChange={(event) => patch({ priceDropEnabled: event.target.checked })}
                 />
-                Competitor price drops
+                A competitor dropping their price
               </label>
               <label className="row small" style={{ gap: 8, cursor: 'pointer', marginTop: 4 }}>
                 <input
@@ -567,16 +527,15 @@ function AlertSettingsSection({
                   checked={settings.listingGoneEnabled}
                   onChange={(event) => patch({ listingGoneEnabled: event.target.checked })}
                 />
-                Listings gone or out of stock
+                A competitor running out of stock, or taking the page down
               </label>
             </div>
           </div>
 
           <p className="small muted" style={{ marginTop: 'var(--sp-4)', marginBottom: 0 }}>
-            An undercut alert needs <strong>both</strong> undercut figures to be met, not either —
-            leave one at zero to ignore it. Raising a threshold quietly resolves alerts that no
-            longer qualify rather than leaving them open. A price drop is measured against that
-            competitor's own previous price, not against ours.
+            A "They're cheaper" alert needs <strong>both</strong> of the first two figures to be met. Leave one at zero to
+            ignore it. If you raise a figure, open alerts that no longer reach it are closed. A price drop is measured
+            against that competitor's own previous price, not against ours.
           </p>
         </>
       )}
@@ -639,6 +598,8 @@ const BLOCK_CAUSE_COPY: Record<string, { label: string; hint: string; ours: bool
   },
 };
 
+const JOB_OUTCOME: Record<string, string> = { ok: 'Started the check', failed: 'Failed', running: 'Running' };
+
 /**
  * The nightly job, and how the last one went.
  *
@@ -671,7 +632,7 @@ function ScheduleSection({
     setBusy(true);
     try {
       const result = await api.runNightly();
-      toast(`Feeds: ${result.feeds}. ${result.scan}.`, 'ok');
+      toast(`${result.feeds}. ${result.scan}.`, 'ok');
       await load();
     } catch (err) {
       toast(err instanceof ApiError ? err.message : 'Could not start the nightly job', 'error');
@@ -687,7 +648,7 @@ function ScheduleSection({
   return (
     <Card
       title="Nightly job"
-      subtitle="Collects the day's feeds, then scans competitors"
+      subtitle="Collects the day's feeds, then checks every product"
       actions={
         <button type="button" className="btn btn--primary" onClick={() => void runNow()} disabled={busy}>
           {busy && <span className="spinner" />}
@@ -696,18 +657,16 @@ function ScheduleSection({
       }
     >
       {status && !status.enabled && (
-        <Alert tone="warn" title="Not scheduled — nothing runs on its own">
-          Prices only update when someone presses a button. Set{' '}
-          <span className="mono">SCHEDULE_ENABLED=true</span> to run every night at{' '}
-          <strong>{status.at}</strong> {status.timeZone}. It is off by default so a deployment
-          nobody is watching cannot start a full scan by surprise.
+        <Alert tone="warn" title="Switched off: prices only change when somebody presses a button">
+          It is switched on in the hosting settings, by setting <span className="mono">SCHEDULE_ENABLED</span> to{' '}
+          <span className="mono">true</span>. It then runs every night at <strong>{status.at}</strong> (
+          {status.timeZone}).
         </Alert>
       )}
 
       {status?.enabled && (
         <p className="small">
-          Runs every night at <strong>{status.at}</strong> ({status.timeZone}). Feeds are collected
-          first, so the catalogue is current before anything is compared.
+          Runs every night at <strong>{status.at}</strong> ({status.timeZone}).
         </p>
       )}
 
@@ -721,7 +680,7 @@ function ScheduleSection({
           />
           <Stat
             label="Outcome"
-            value={status.lastStatus ?? '—'}
+            value={status.lastStatus ? (JOB_OUTCOME[status.lastStatus] ?? status.lastStatus) : '—'}
             tone={
               status.lastStatus === 'ok'
                 ? 'lower'
@@ -732,11 +691,13 @@ function ScheduleSection({
             icon={status.lastStatus === 'ok' ? '✓' : status.lastStatus === 'failed' ? '⛔' : '…'}
           />
           <Stat
-            label="Took"
+            label="Time to collect the feeds"
             value={
               status.lastDurationMs == null
                 ? '—'
-                : `${(status.lastDurationMs / 1000).toFixed(0)}s to start`
+                : status.lastDurationMs < 60_000
+                  ? 'Under a minute'
+                  : `${Math.round(status.lastDurationMs / 60_000)} min`
             }
             tone="info"
             icon="⏱"
@@ -747,8 +708,7 @@ function ScheduleSection({
       {stale && (
         <div style={{ marginTop: 'var(--sp-3)' }}>
           <Alert tone="danger" title="The nightly job has not run for over a day">
-            Every price on the comparison is older than it looks. Check the server logs before
-            trusting any of it.
+            Prices on every page are older than usual. The server's log says why it stopped.
           </Alert>
         </div>
       )}
@@ -947,7 +907,7 @@ function FeedSourceSection({
 /** How each verdict reads, and how loudly. */
 const VERDICT_COPY: Record<string, { label: string; tone: string; mark: string }> = {
   ready: { label: 'Working', tone: 'badge--lower', mark: '\u2713' },
-  needs_config: { label: 'Needs config', tone: 'badge--warn', mark: '!' },
+  needs_config: { label: 'Needs setting up', tone: 'badge--warn', mark: '!' },
   blocked: { label: 'Refused us', tone: 'badge--higher', mark: '\u26d4' },
   no_sitemap: { label: 'No product list', tone: 'badge--warn', mark: '?' },
   unreachable: { label: 'Unreachable', tone: 'badge--neutral', mark: '\u2014' },
@@ -1090,15 +1050,12 @@ function VerificationSection({
       }
     >
       <p className="small muted">
-        Every competitor except one was configured <strong>without internet access</strong>, so
-        nothing about them has ever been confirmed against a real site. This is the check that
-        confirms it. It fetches a handful of real pages per competitor and takes about half a minute
-        each, so give it a few minutes for all of them.
+        This reads a handful of real pages from each competitor, at about half a minute each. It is worth doing before
+        switching one on: most of those switched off have never been tried against the real site.
       </p>
       <p className="small muted">
-        <strong>If every single one comes back "unreachable", that is this app's own internet
-        access, not the retailers.</strong> Do not conclude anything about a competitor from that —
-        check where the app is running first.
+        If every one of them comes back <strong>Unreachable</strong>, the trouble is with this app's own internet
+        connection, not with the competitors.
       </p>
 
       {checked.length > 0 && (
@@ -1114,8 +1071,8 @@ function VerificationSection({
           <thead>
             <tr>
               <th>Competitor</th>
-              <th>Verdict</th>
-              <th>What it means, and what to do</th>
+              <th>Result</th>
+              <th>What it means</th>
               <th className="num">Pages found</th>
               <th />
             </tr>
@@ -1136,7 +1093,7 @@ function VerificationSection({
                       className="cell-primary"
                     />
                     <div className="cell-secondary xs">
-                      {competitor.enabled ? 'enabled' : 'not enabled'}
+                      {competitor.enabled ? 'switched on' : 'switched off'}
                     </div>
                   </td>
                   <td>
@@ -1226,26 +1183,27 @@ function CataloguesSection() {
         if (!cancelled) setReport(response);
       })
       .catch((err) => {
-        if (!cancelled) setError(err instanceof ApiError ? err.message : 'Could not load catalogues');
+        if (!cancelled) setError(err instanceof ApiError ? err.message : 'Try reloading the page.');
       });
     return () => {
       cancelled = true;
     };
   }, []);
 
-  const rows = report?.competitors ?? [];
+  // One that is switched off, and has never been read, has nothing to report.
+  const rows = (report?.competitors ?? []).filter((row) => row.enabled || row.read > 0);
   const count = (value: number) => value.toLocaleString('en-GB');
   const pct = (part: number, whole: number) => (whole > 0 ? Math.round((part / whole) * 100) : 0);
 
   return (
     <Card
-      title="Competitor catalogues"
-      subtitle="How much of each competitor's range has been read, and how much of it is also ours"
+      title="Competitor ranges"
+      subtitle="How much of each competitor's range has been read, and how much of it we sell too"
       bodyless
     >
       {error && (
         <div style={{ padding: 'var(--sp-4) var(--sp-6)' }}>
-          <Alert tone="danger" title="Could not load catalogues">
+          <Alert tone="danger" title="Could not load these figures">
             {error}
           </Alert>
         </div>
@@ -1254,7 +1212,7 @@ function CataloguesSection() {
       {!report && !error ? (
         <TableSkeleton columns={6} />
       ) : rows.length === 0 ? (
-        <EmptyState title="No competitors configured" body="Add one to start reading its catalogue." />
+        <EmptyState title="No competitors are switched on" />
       ) : (
         <>
           <div className="table-wrap">
@@ -1265,7 +1223,7 @@ function CataloguesSection() {
                   <th className="num">Product pages</th>
                   <th>Read so far</th>
                   <th className="num">With a barcode</th>
-                  <th className="num">Matched to ours</th>
+                  <th className="num">We sell too</th>
                   <th className="num">Last read</th>
                 </tr>
               </thead>
@@ -1281,14 +1239,14 @@ function CataloguesSection() {
                           hasLogo={false}
                           className="cell-primary"
                         />
-                        {!row.enabled && <div className="cell-secondary xs">disabled</div>}
+                        {!row.enabled && <div className="cell-secondary xs">switched off</div>}
                       </td>
                       <td
                         className="num"
                         title={
                           row.hasPattern
-                            ? 'Product pages listed in their sitemap'
-                            : 'Every URL in their sitemap — this competitor has no rule saying which are product pages'
+                            ? 'Product pages on the list their site publishes'
+                            : 'Every page on the list their site publishes. The app has not been told which are products'
                         }
                       >
                         {row.productUrls === 0 ? <span className="muted">none found</span> : count(row.productUrls)}
@@ -1329,12 +1287,10 @@ function CataloguesSection() {
             </table>
           </div>
           <div style={{ padding: 'var(--sp-4) var(--sp-6)' }}>
-            <Alert tone="info" title="A competitor is only fully compared once its catalogue is complete">
-              Each competitor's product pages are read once and remembered; our products are then
-              matched to them by barcode, with no further requests. Until “Read so far” says
-              complete, a missing price may only mean their catalogue has not been read that far —
-              the nightly job carries on from where it stopped. Once complete, each page is re-read
-              every {report?.refreshDays ?? 7} days, and matched products every night for their price.
+            <Alert tone="info" title="Until “Read so far” says complete, some of our products will say “Not checked yet”">
+              Each check of every product carries on reading from where the last one stopped. Once a range is complete, a
+              check reads the price again on every page that is also ours, any page they have added, and one in{' '}
+              {report?.refreshDays ?? 7} of the rest.
             </Alert>
           </div>
         </>
@@ -1361,7 +1317,7 @@ function ScrapeHealthSection() {
         }
       })
       .catch((err) => {
-        if (!cancelled) setError(err instanceof ApiError ? err.message : 'Could not load health');
+        if (!cancelled) setError(err instanceof ApiError ? err.message : 'Try reloading the page.');
       })
       .finally(() => {
         if (!cancelled) setLoading(false);
@@ -1379,19 +1335,20 @@ function ScrapeHealthSection() {
     return 'badge--danger';
   };
 
-  const rows = report?.competitors ?? [];
+  // One that is switched off, and was not tried, has nothing to report.
+  const rows = (report?.competitors ?? []).filter((row) => row.enabled || row.attempts > 0);
 
   return (
     <Card
-      title="Scrape health"
-      subtitle="How much of what we asked each competitor actually worked, and what is failing"
+      title="How well each competitor can be read"
+      subtitle="How much of what was tried worked, and what goes wrong"
       actions={
         <select
           className="select"
           style={{ width: 150 }}
           value={days}
           onChange={(event) => setDays(Number(event.target.value))}
-          aria-label="Health window"
+          aria-label="Period"
         >
           <option value={7}>Last 7 days</option>
           <option value={30}>Last 30 days</option>
@@ -1402,7 +1359,7 @@ function ScrapeHealthSection() {
     >
       {error && (
         <div style={{ padding: 'var(--sp-4) var(--sp-6)' }}>
-          <Alert tone="danger" title="Could not load scrape health">
+          <Alert tone="danger" title="Could not load these figures">
             {error}
           </Alert>
         </div>
@@ -1411,7 +1368,7 @@ function ScrapeHealthSection() {
       {loading && !report ? (
         <TableSkeleton columns={6} />
       ) : rows.length === 0 ? (
-        <EmptyState title="No competitors configured" body="Add one to start measuring." />
+        <EmptyState title="No competitors are switched on" />
       ) : (
         <>
           <div className="table-wrap">
@@ -1420,11 +1377,11 @@ function ScrapeHealthSection() {
                 <tr>
                   <th>Competitor</th>
                   <th>Worked</th>
-                  <th className="num">Asked</th>
-                  <th className="num">Not stocked</th>
-                  <th>Failing on</th>
+                  <th className="num">Tried</th>
+                  <th className="num">Not tried</th>
+                  <th>What goes wrong most</th>
                   <th className="num">Last worked</th>
-                  <th className="num">Typical</th>
+                  <th className="num">Usually takes</th>
                 </tr>
               </thead>
               <tbody>
@@ -1437,12 +1394,12 @@ function ScrapeHealthSection() {
                         hasLogo={false}
                         className="cell-primary"
                       />
-                      {!row.enabled && <div className="cell-secondary xs">disabled</div>}
+                      {!row.enabled && <div className="cell-secondary xs">switched off</div>}
                     </td>
                     <td>
                       {row.successPct === null ? (
-                        <span className="badge badge--neutral" title="Nothing has been attempted in this window">
-                          not scanned
+                        <span className="badge badge--neutral" title="Nothing was tried in this period">
+                          nothing tried
                         </span>
                       ) : (
                         <span className={`badge ${rateTone(row.successPct)}`}>
@@ -1450,10 +1407,8 @@ function ScrapeHealthSection() {
                         </span>
                       )}
                     </td>
-                    <td className="num">{row.attempts}</td>
-                    <td className="num muted" title="Products this competitor was never asked about">
-                      {row.skipped}
-                    </td>
+                    <td className="num">{row.attempts.toLocaleString('en-GB')}</td>
+                    <td className="num muted">{row.skipped.toLocaleString('en-GB')}</td>
                     <td className="xs muted" style={{ maxWidth: 260 }}>
                       {row.topErrors.length === 0 ? (
                         '—'
@@ -1461,8 +1416,8 @@ function ScrapeHealthSection() {
                         <>
                           {errorKindLabel(row.topErrors[0]!.kind)} ({row.topErrors[0]!.count})
                           {row.robotsDisallowed > 0 && (
-                            <div title="Honouring their robots.txt is policy, not a breakage">
-                              {row.robotsDisallowed} declined by robots.txt
+                            <div title="Their site asks not to have those pages read, so they are left alone">
+                              {row.robotsDisallowed} pages their site asks not to have read
                             </div>
                           )}
                           {row.blockCauses.map((block) => (
@@ -1491,12 +1446,9 @@ function ScrapeHealthSection() {
             </table>
           </div>
           <div style={{ padding: 'var(--sp-4) var(--sp-6)' }}>
-            <Alert tone="info" title="“Worked” only counts what we actually asked">
-              Most of our range is not carried by most competitors, so the great majority of targets
-              are never asked about at all — those are the <strong>Not stocked</strong> column, and
-              they are not failures. The percentage is of the pages we did try to read. A competitor
-              reading <strong>not scanned</strong> has had nothing attempted in this window, which is
-              a different thing from failing everything.
+            <Alert tone="info" title="“Worked” is a share of what was tried">
+              <strong>Not tried</strong> is not a fault. It counts products with no page of theirs to try, and any left
+              alone because the competitor was turning requests away.
             </Alert>
           </div>
         </>
@@ -1542,8 +1494,8 @@ function UrlTesterSection({ competitors }: { competitors: Competitor[] }) {
 
   return (
     <Card
-      title="Test a product URL"
-      subtitle="Dry run — fetches one page and shows exactly what was extracted. Nothing is stored."
+      title="Test one of their pages"
+      subtitle="Reads a single competitor page and shows exactly what the app sees. Nothing is stored"
     >
       <div className="filter-bar">
         <div className="field">
@@ -1565,7 +1517,7 @@ function UrlTesterSection({ competitors }: { competitors: Competitor[] }) {
         </div>
         <div className="field field--grow">
           <label className="label" htmlFor="test-url">
-            Product URL
+            The product's address on their site
           </label>
           <input
             id="test-url"
@@ -1582,29 +1534,28 @@ function UrlTesterSection({ competitors }: { competitors: Competitor[] }) {
           disabled={busy || !url || !slug}
         >
           {busy && <span className="spinner" />}
-          {busy ? 'Fetching…' : 'Test extraction'}
+          {busy ? 'Reading…' : 'Read this page'}
         </button>
       </div>
 
       <p className="small muted" style={{ marginTop: 'var(--sp-4)' }}>
-        Use this to tune selectors against the live site before enabling a competitor. A failure here
-        tells you exactly which stage broke — robots.txt, navigation, or extraction.
+        The quickest way to see why a price is missing: it says whether the page could be opened, and what was read
+        from it.
         {result?.unblocker &&
           (result.unblocker.configured ? (
             <>
               {' '}
-              An unblocking service (<strong>{result.unblocker.provider}</strong>) is configured, and
-              is tried only when a site refuses us outright — never for a slow page or a bad
-              selector. A run may spend at most {result.unblocker.maxCallsPerRun} paid calls.
+              A paid unblocking service (<strong>{result.unblocker.provider}</strong>) is set up. It is used only when
+              a site turns us away, for at most {result.unblocker.maxCallsPerRun} pages in one check.
             </>
           ) : (
-            <> No unblocking service is configured, so every request goes out from this host.</>
+            <> No paid unblocking service is set up, so this costs nothing.</>
           ))}
       </p>
 
       {error && (
         <div style={{ marginTop: 'var(--sp-4)' }}>
-          <Alert tone="danger" title="Extraction failed">
+          <Alert tone="danger" title="That page could not be read">
             {error}
           </Alert>
         </div>
@@ -1614,7 +1565,7 @@ function UrlTesterSection({ competitors }: { competitors: Competitor[] }) {
         <div style={{ marginTop: 'var(--sp-3)' }}>
           <Alert
             tone={diagnosis.cause === 'rate_limited' ? 'warn' : 'info'}
-            title={`What blocked us: ${diagnosis.label}`}
+            title={`What turned us away: ${diagnosis.label}`}
           >
             {diagnosis.remedy}
             {diagnosis.retryAfterSeconds != null && (
@@ -1637,8 +1588,8 @@ function UrlTesterSection({ competitors }: { competitors: Competitor[] }) {
 
       {result != null && (
         <div style={{ marginTop: 'var(--sp-4)' }}>
-          <Alert tone="ok" title="Extraction succeeded">
-            Review the parsed values below — check the price matches what the page displays.
+          <Alert tone="ok" title="The page was read">
+            What was found is below. Check the price against the page itself.
             {result.renderedWith === 'http' && (
               <> This page was read with a plain web request, the cheap and fast route.</>
             )}

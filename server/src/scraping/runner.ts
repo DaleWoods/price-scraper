@@ -12,12 +12,21 @@ import {
   type OurIdentifiers,
   type TheirIdentifiers,
 } from '../matching/identifiers.js';
-import { countCachedUrls, refreshCompetitorUrls } from '../matching/sitemapDiscovery.js';
-import { raiseListingGoneAlert } from '../services/alerts.js';
+import { pageListAge, refreshCompetitorUrls } from '../matching/sitemapDiscovery.js';
+import { raiseListingGoneAlert, resolveAlertsForPair } from '../services/alerts.js';
 import { closeBrowser } from './browser.js';
-import { harvestCatalogue, recordCatalogueListing } from './catalogue.js';
+import {
+  harvestCatalogue,
+  PAGE_LISTED_DAYS,
+  rangeRead,
+  recordCatalogueFailure,
+  recordCatalogueListing,
+  type CatalogueHarvestResult,
+} from './catalogue.js';
 import { listCompetitors } from './competitorRegistry.js';
+import { forgetLookedFor, recordLookedFor } from './lookedFor.js';
 import { ScrapeError } from './errors.js';
+import { Refusals } from './refusals.js';
 import { fetchAndExtract } from './fetchAndExtract.js';
 import { recordPriceObservation } from './observations.js';
 import { refreshOurLeadTimes } from '../services/ourLeadTime.js';
@@ -190,6 +199,8 @@ interface MatchRow {
   ean_mpn: string | null;
   gtin: string | null;
   mpn: string | null;
+  /** Their page said what it was and gave no price, the last time it was read. */
+  shows_no_price: boolean;
 }
 
 /**
@@ -235,8 +246,8 @@ export async function startRun(options: StartRunOptions = {}): Promise<ScrapeRun
   if (activeRunId !== null || runStarting) {
     // The id is only available once the row exists, so a caller that loses the
     // race by a few milliseconds is told a run is in progress without one.
-    const which = activeRunId !== null ? ` (run #${activeRunId})` : '';
-    throw new Error(`A scrape run is already in progress${which}. Wait for it to finish.`);
+    const which = activeRunId !== null ? ` (check #${activeRunId})` : '';
+    throw new Error(`A check is already in progress${which}. Wait for it to finish.`);
   }
   runStarting = true;
 
@@ -377,8 +388,9 @@ async function executeRun(
     const freshSince = options.resuming ? new Date(Date.now() - RESUME_FRESH_HOURS * 3_600_000) : null;
     const barcodesBefore = productIds ? await barcodesOf(productIds) : new Map<number, string | null>();
 
-    const results = await mapWithConcurrency(competitors, COMPETITOR_CONCURRENCY, (competitor) =>
-      runCompetitor(
+    const results = await mapWithConcurrency(competitors, COMPETITOR_CONCURRENCY, async (competitor) => {
+      const since = new Date();
+      const result = await runCompetitor(
         runId,
         competitor,
         mode,
@@ -387,8 +399,12 @@ async function executeRun(
         options.forceHarvest,
         unblockerBudget,
         freshSince,
-      ),
-    );
+      );
+      // As each competitor finishes, rather than at the end: what one of them
+      // has settled stands even if the app is restarted during the next.
+      if (result.lookedThrough) await recordLookedFor({ runId, competitorId: competitor.id, productIds, since });
+      return result;
+    });
 
     if (isUnblockerConfigured() && unblockerBudget.spent > 0) {
       logger.info(
@@ -403,16 +419,20 @@ async function executeRun(
     // publish only a barcode — Ernest Jones, H.Samuel — have already been
     // checked without it by then, so they are checked once more with it.
     if (productIds && productIds.length <= SCOPED_SEARCH_MAX) {
-      const retry = await competitorsWorthRetrying(competitors, productIds, barcodesBefore);
+      const answering = competitors.filter((_, index) => !results[index]!.refused);
+      const retry = await competitorsWorthRetrying(answering, productIds, barcodesBefore);
       if (retry.length > 0) {
         logger.info(
           'runner',
           `run ${runId}: barcode learned during the run; checking ${retry.map((c) => c.slug).join(', ')} again`,
         );
         results.push(
-          ...(await mapWithConcurrency(retry, COMPETITOR_CONCURRENCY, (competitor) =>
-            runCompetitor(runId, competitor, mode, null, productIds, false, unblockerBudget),
-          )),
+          ...(await mapWithConcurrency(retry, COMPETITOR_CONCURRENCY, async (competitor) => {
+            const since = new Date();
+            const result = await runCompetitor(runId, competitor, mode, null, productIds, false, unblockerBudget);
+            if (result.lookedThrough) await recordLookedFor({ runId, competitorId: competitor.id, productIds, since });
+            return result;
+          })),
         );
       }
     }
@@ -436,16 +456,6 @@ async function executeRun(
     logger.info('runner', `run ${runId} completed: ${ok} ok, ${errored} error, ${skipped} skipped`);
     failed = false;
 
-    // Every product this run looked for at every competitor has now been
-    // compared, found or not. A run over one competitor, or prices only, has
-    // not looked everywhere, so it does not count.
-    if (mode !== 'prices' && !options.competitorId) {
-      await query(
-        `UPDATE products SET compared_at = now()
-         WHERE delisted_at IS NULL AND ($1::bigint[] IS NULL OR id = ANY($1::bigint[]))`,
-        [productIds],
-      );
-    }
     // A full check: our lead time for every product a competitor also sells.
     if (productIds == null && !options.competitorId) void refreshOurLeadTimes(null);
   } finally {
@@ -542,27 +552,48 @@ async function runCompetitor(
   unblockerBudget: UnblockerBudget,
   /** Set when carrying on after a restart: what was read since then is not read again. */
   freshSince: Date | null = null,
-): Promise<{ ok: number; errored: number; skipped: number }> {
+): Promise<{
+  ok: number;
+  errored: number;
+  skipped: number;
+  /** Its whole range has been looked through, so what was not found there is not sold there. */
+  lookedThrough: boolean;
+  /** They turned away request after request, so nothing more was asked of them. */
+  refused: boolean;
+}> {
   let ok = 0;
   let errored = 0;
   let skipped = 0;
+  // A short list is searched for product by product, and each that could not
+  // be looked for is recorded as an error of its own. A check of prices alone
+  // looks for nothing, and one somebody capped may stop before the end.
+  let lookedThrough = mode !== 'prices' && limit == null;
+  // Shared by everything below that asks them for a page.
+  const refusals = new Refusals();
+  /** Matches whose page has had its say in this check, and is not asked again. */
+  const answered = new Set<number>();
   const runStartedAt = new Date();
 
-  // On a check of every product, the price of everything already matched here
-  // is re-read first. That is the answer people come back for in the morning
-  // — has anyone changed a price overnight — and it takes minutes, where
-  // reading the catalogue for new products can take hours. Done first, it is
-  // done even if the night's reading is cut short by the time limit or a
-  // restart. Anything the catalogue reading then finds new is priced from the
-  // page it reads, and the pass at the end picks up whatever is left.
-  if (productIds == null && (mode === 'prices' || mode === 'both')) {
+  // The price of everything already matched here is re-read first. That is the
+  // answer people come back for in the morning — has anyone changed a price
+  // overnight — and it takes minutes, where reading the catalogue for new
+  // products can take hours. Done first, it is done even if the night's
+  // reading is cut short by the time limit or a restart. Anything the
+  // catalogue reading then finds new is priced from the page it reads, and the
+  // pass at the end picks up whatever is left. A list goes the same way: the
+  // products on it that are known here are answered before the rest are looked
+  // for.
+  if (mode === 'prices' || mode === 'both') {
     updateCompetitorProgress(runId, competitor.slug, { stage: 'repricing' });
     const known = await scrapeConfirmedMatches(
       runId,
+      runStartedAt,
       competitor,
       limit,
-      null,
+      productIds,
       unblockerBudget,
+      refusals,
+      answered,
       (done, total) =>
         updateCompetitorProgress(runId, competitor.slug, { pricesChecked: done, pricesTotal: total }),
       freshSince,
@@ -583,29 +614,36 @@ async function runCompetitor(
     // both slow and rude.
     //
     // A run scoped to a named set of products (one, or an uploaded list) is a
-    // targeted check, not a catalogue-wide sweep, so it reuses whatever is
-    // already cached rather than re-harvesting — a large competitor's full
+    // targeted check, not a catalogue-wide sweep, so it reuses the list it
+    // already holds rather than re-harvesting — a large competitor's full
     // tree can run to tens of thousands of URLs and take minutes to walk,
     // which turns "check these products" into a wait that looks like the app
-    // has hung. A full run (no products named) always harvests fresh, which
-    // is how the cache stays current for everyone else.
+    // has hung. Only for a week, though: pages not seen for a fortnight are
+    // left out as no longer listed, so going by an old list for ever would
+    // end in reading nothing and finding nothing. A full run (no products
+    // named) always harvests fresh.
+    let unlisted: string | null = null;
     if ((competitor.config?.discovery ?? 'sitemap') === 'sitemap') {
-      const alreadyCached = await countCachedUrls(competitor.id);
-      const reuseCache = productIds != null && alreadyCached > 0 && !forceHarvest;
-
-      if (reuseCache) {
+      const age = await pageListAge(competitor.id);
+      if (productIds != null && !forceHarvest && age != null && age < PAGE_LIST_REUSED_DAYS) {
         logger.info(
           'runner',
-          `[${competitor.slug}] scoped run (${productIds!.length} product(s)) — searching ` +
-            `${alreadyCached} previously cached URL(s) rather than re-harvesting the sitemap`,
+          `[${competitor.slug}] scoped run (${productIds.length} product(s)) — using the list of ` +
+            `their pages read ${age.toFixed(1)} day(s) ago rather than re-harvesting the sitemap`,
         );
       } else {
         const refresh = await refreshCompetitorUrls(competitor);
         if (refresh.error) {
+          if (age == null || age >= PAGE_LISTED_DAYS) {
+            unlisted = refresh.error;
+            updateCompetitorProgress(runId, competitor.slug, {
+              note: 'The list of their pages could not be read, so nothing new could be looked for.',
+            });
+          }
           logger.warn(
             'runner',
             `[${competitor.slug}] sitemap unavailable (${refresh.error}); ` +
-              `falling back on ${alreadyCached} previously cached URL(s)`,
+              (unlisted ? 'no recent list of their pages is held' : `falling back on the list read ${age?.toFixed(1)} day(s) ago`),
           );
         }
       }
@@ -622,6 +660,7 @@ async function runCompetitor(
         runId,
         maxPages: limit,
         deadline: Date.now() + env.catalogueHarvestMinutes * 60_000,
+        refusals,
         onQueue: (pages) =>
           updateCompetitorProgress(runId, competitor.slug, {
             stage: 'reading',
@@ -629,20 +668,27 @@ async function runCompetitor(
             pagesRead: 0,
             readingSince: new Date().toISOString(),
           }),
+        onMore: (pages) =>
+          updateCompetitorProgress(runId, competitor.slug, (entry) => {
+            entry.pagesTotal += pages;
+          }),
         // Counters move as pages are read, so a harvest of several thousand
         // pages shows progress rather than a run that looks stuck for hours.
+        // A page that is not a product, or has gone, was still read without
+        // trouble: only what was never asked for counts as skipped, which the
+        // page calls "Not tried".
         onPage: async (status) => {
-          const column =
-            status === 'ok' ? 'ok_count' : status === 'error' ? 'error_count' : 'skipped_count';
-          if (status === 'ok') ok += 1;
-          else if (status === 'error') errored += 1;
-          else skipped += 1;
+          const column = status === 'error' ? 'error_count' : 'ok_count';
+          if (status === 'error') errored += 1;
+          else ok += 1;
           updateCompetitorProgress(runId, competitor.slug, (entry) => {
             entry.pagesRead += 1;
           });
           await query(`UPDATE scrape_runs SET ${column} = ${column} + 1 WHERE id = $1`, [runId]);
         },
       });
+
+      lookedThrough = unlisted == null && (await rangeRead(competitor)).complete;
 
       if (harvest.stopped === 'deadline' || harvest.stopped === 'blocked') {
         updateCompetitorProgress(runId, competitor.slug, {
@@ -660,9 +706,8 @@ async function runCompetitor(
           status: blocked ? 'error' : 'ok',
           errorKind: blocked ? 'blocked' : null,
           error:
-            `Catalogue: read ${harvest.attempted} page(s) — ${harvest.products} product(s), ` +
-            `${harvest.notProducts} not a product, ${harvest.gone} gone, ${harvest.errors} failed.` +
-            (harvest.remaining > 0 ? ` ${harvest.remaining} page(s) still to read on a later run.` : '') +
+            `Read ${harvest.attempted} of their pages: ${whatWasRead(harvest)}.` +
+            (harvest.remaining > 0 ? ` ${harvest.remaining} still to read next time.` : '') +
             (harvest.detail ? ` ${harvest.detail}` : ''),
         });
         if (blocked) errored += 1;
@@ -681,15 +726,15 @@ async function runCompetitor(
     });
     updateCompetitorProgress(runId, competitor.slug, (entry) => {
       entry.matched += matched.byIdentifier;
+      entry.priced += matched.priced;
     });
-    if (matched.byIdentifier + matched.byTitle > 0) {
+    if (matched.byIdentifier > 0) {
       await recordRunItem(runId, {
         competitorId: competitor.id,
         status: 'ok',
         error:
-          `Matched from the stored catalogue: ${matched.byIdentifier} by barcode or reference, ` +
-          `${matched.byTitle} by title — ${matched.autoConfirmed} confirmed, ` +
-          `${matched.pending} for review, ${matched.priced} priced without a further request.`,
+          `Found ${matched.byIdentifier} more of our products on the pages read, by barcode or reference. ` +
+          `Priced from the page already read: ${matched.priced}.`,
       });
       ok += 1;
     }
@@ -710,6 +755,18 @@ async function runCompetitor(
       const settled = new Set(settledRows.map((row) => Number(row.product_id)));
       let remaining = productIds.filter((id) => !settled.has(id));
 
+      if (unlisted != null && remaining.length > 0) {
+        // Without a list of their pages there is nowhere to look, which is not
+        // the same as having looked and not found it.
+        await recordNotLookedFor(runId, competitor.id, remaining, {
+          status: 'error',
+          kind: 'pages_unavailable',
+          why: `The list of ${competitor.display_name}'s pages could not be read (${unlisted}).`,
+        });
+        errored += remaining.length;
+        remaining = [];
+      }
+
       // A list is answered brand by brand: every page this competitor has for
       // a brand on the list is read, then matched exactly by barcode or
       // reference. Opening the few pages whose address resembles a product's
@@ -717,9 +774,10 @@ async function runCompetitor(
       // differently; reading the brand cannot. A brand's pages are read once
       // and kept, so the next list with that brand is answered at once.
       if (remaining.length >= BRAND_READ_MIN) {
-        const read = await readBrandsFor(runId, competitor, remaining, runStartedAt);
+        const read = await readBrandsFor(runId, competitor, remaining, runStartedAt, refusals);
         ok += read.ok;
         errored += read.errored;
+        skipped += read.skipped;
         remaining = read.unanswered;
       }
 
@@ -730,7 +788,7 @@ async function runCompetitor(
           pagesTotal: remaining.length,
           readingSince: new Date().toISOString(),
         });
-        const result = await discoverUnmatchedProducts(runId, competitor, limit, remaining, (found) =>
+        const result = await discoverUnmatchedProducts(runId, competitor, limit, remaining, refusals, (found) =>
           updateCompetitorProgress(runId, competitor.slug, (entry) => {
             entry.pagesRead += 1;
             if (found) entry.matched += 1;
@@ -747,19 +805,74 @@ async function runCompetitor(
     updateCompetitorProgress(runId, competitor.slug, { stage: 'pricing' });
     const result = await scrapeConfirmedMatches(
       runId,
+      runStartedAt,
       competitor,
-      limit,
+      limit == null ? null : Math.max(0, limit - answered.size),
       productIds,
       unblockerBudget,
+      refusals,
+      answered,
       undefined,
       freshSince,
     );
     ok += result.ok;
     errored += result.errored;
+    if (refusals.stopped && result.unasked > 0) {
+      // The prices already held stay as they were, with the date they were seen.
+      updateCompetitorProgress(runId, competitor.slug, {
+        note: 'The site started turning requests away, so some prices were not read again.',
+      });
+      await recordRunItem(runId, {
+        competitorId: competitor.id,
+        status: 'error',
+        errorKind: 'blocked',
+        error:
+          `${competitor.display_name} was turning requests away, so nothing more was asked of them in this check. ` +
+          `Prices not read again: ${result.unasked}.`,
+      });
+      errored += 1;
+    }
   }
 
   updateCompetitorProgress(runId, competitor.slug, { stage: 'done' });
-  return { ok, errored, skipped };
+  return { ok, errored, skipped, lookedThrough, refused: refusals.stopped };
+}
+
+/** "25 products (1 showing no price), 1 not a product": what there was some of, and no noughts. */
+function whatWasRead(harvest: CatalogueHarvestResult): string {
+  const products = `${harvest.products} product${harvest.products === 1 ? '' : 's'}`;
+  return [
+    harvest.unpriced > 0 ? `${products} (${harvest.unpriced} showing no price)` : products,
+    ...(harvest.notProducts > 0 ? [`${harvest.notProducts} not a product`] : []),
+    ...(harvest.gone > 0 ? [`${harvest.gone} no longer there`] : []),
+    ...(harvest.errors > 0 ? [`${harvest.errors} that could not be read`] : []),
+  ].join(', ');
+}
+
+/** How long a check of a few products goes by the list of a competitor's pages already held. */
+const PAGE_LIST_REUSED_DAYS = 7;
+
+/**
+ * Say of each of these products that it was not looked for at this competitor,
+ * and why. What is left unsaid reads as "not sold here".
+ *
+ * `error` when we asked and it failed; `skipped` when we did not ask, so that
+ * the success rate on Admin counts only what was tried.
+ */
+async function recordNotLookedFor(
+  runId: number,
+  competitorId: number,
+  productIds: number[],
+  reason: { status: 'error' | 'skipped'; kind: string; why: string },
+): Promise<void> {
+  if (productIds.length === 0) return;
+  await query(
+    `INSERT INTO scrape_run_items (run_id, product_id, competitor_id, status, error_kind, error)
+     SELECT $1, id, $2, $4, $5, $6 FROM unnest($3::bigint[]) AS id`,
+    [runId, competitorId, productIds, reason.status, reason.kind, reason.why],
+  );
+  const column = reason.status === 'error' ? 'error_count' : 'skipped_count';
+  await query(`UPDATE scrape_runs SET ${column} = ${column} + $2 WHERE id = $1`, [runId, productIds.length]);
 }
 
 /** A list this long or longer is answered by reading its brands' pages. */
@@ -769,16 +882,21 @@ const BRAND_READ_MIN = 5;
  * Read every page a competitor has for the brands of these products, matching
  * each brand as soon as its pages are in. Returns the products left
  * unanswered: those with no usable brand, and those whose brand could not be
- * read through (time ran out, or the site began refusing) — the address search
- * is their fallback. A product whose brand was read through and still has no
- * match is answered: the competitor does not list it.
+ * read through before time ran out — the address search is their fallback. A
+ * product whose brand was read through and still has no match is answered: the
+ * competitor does not list it.
+ *
+ * Where the site began refusing there is no fallback, only asking them for
+ * more; and where too many of a brand's pages would not open, the product may
+ * be on one of them. Both are recorded as not having been looked for.
  */
 async function readBrandsFor(
   runId: number,
   competitor: Competitor,
   productIds: number[],
   runStartedAt: Date,
-): Promise<{ ok: number; errored: number; unanswered: number[] }> {
+  refusals: Refusals,
+): Promise<{ ok: number; errored: number; skipped: number; unanswered: number[] }> {
   const { rows } = await query<{ id: number; brand: string | null }>(
     'SELECT id, brand FROM products WHERE id = ANY($1::bigint[])',
     [productIds],
@@ -800,7 +918,9 @@ async function readBrandsFor(
 
   let ok = 0;
   let errored = 0;
+  let skipped = 0;
   let stopped = false;
+  const refused: number[] = [];
   const deadline = Date.now() + env.catalogueHarvestMinutes * 60_000;
   updateCompetitorProgress(runId, competitor.slug, {
     stage: 'reading',
@@ -811,21 +931,24 @@ async function readBrandsFor(
 
   for (const brand of brands) {
     if (stopped) {
-      unanswered.push(...brand.ids);
+      (refusals.stopped ? refused : unanswered).push(...brand.ids);
       continue;
     }
+    const addPages = (pages: number) =>
+      updateCompetitorProgress(runId, competitor.slug, (entry) => {
+        entry.pagesTotal += pages;
+      });
     const harvest = await harvestCatalogue(competitor, {
       runId,
       only: brand.pattern,
       unreadOnly: true,
       deadline,
-      onQueue: (pages) =>
-        updateCompetitorProgress(runId, competitor.slug, (entry) => {
-          entry.pagesTotal += pages;
-        }),
+      refusals,
+      onQueue: addPages,
+      onMore: addPages,
       onPage: (status) => {
-        if (status === 'ok') ok += 1;
-        else if (status === 'error') errored += 1;
+        if (status === 'error') errored += 1;
+        else ok += 1;
         updateCompetitorProgress(runId, competitor.slug, (entry) => {
           entry.pagesRead += 1;
         });
@@ -839,20 +962,39 @@ async function readBrandsFor(
     });
     updateCompetitorProgress(runId, competitor.slug, (entry) => {
       entry.matched += matched.byIdentifier;
+      entry.priced += matched.priced;
     });
+    const found = new Set(matched.matchedProductIds);
+    const notFound = brand.ids.filter((id) => !found.has(id));
     if (harvest.stopped === 'deadline' || harvest.stopped === 'blocked') {
       stopped = true;
-      const found = new Set(matched.matchedProductIds);
-      unanswered.push(...brand.ids.filter((id) => !found.has(id)));
+      (harvest.stopped === 'blocked' ? refused : unanswered).push(...notFound);
       updateCompetitorProgress(runId, competitor.slug, {
         note:
           harvest.stopped === 'blocked'
             ? 'The site started turning requests away, so reading stopped early.'
             : 'Stopped at the time limit; the rest is read on the next check.',
       });
+      continue;
+    }
+    if (notFound.length === 0) continue;
+    const range = await rangeRead(competitor, brand.pattern);
+    if (!range.complete) {
+      await recordNotLookedFor(runId, competitor.id, notFound, {
+        status: 'error',
+        kind: 'pages_unavailable',
+        why: `${range.missing} of ${competitor.display_name}'s ${range.pages} pages for this brand could not be opened, and it may be on one of them.`,
+      });
+      errored += notFound.length;
     }
   }
-  return { ok, errored, unanswered };
+  await recordNotLookedFor(runId, competitor.id, refused, {
+    status: 'skipped',
+    kind: 'blocked',
+    why: `${competitor.display_name} was turning requests away, so this product was not asked about.`,
+  });
+  skipped += refused.length;
+  return { ok, errored, skipped, unanswered };
 }
 
 /** Scrape the stored URL of every confirmed match (Spec §5.4 — direct-URL path). */
@@ -869,19 +1011,31 @@ async function readBrandsFor(
  */
 async function scrapeConfirmedMatches(
   runId: number,
+  runStartedAt: Date,
   competitor: Competitor,
   limit: number | null,
   productIds: number[] | null,
   unblockerBudget: UnblockerBudget,
+  refusals: Refusals,
+  /**
+   * Matches already dealt with in this check. Added to here with everything but
+   * a failure that may pass, such as a page that was slow: those are asked for
+   * once more by the pass at the end. A page that has gone, or a refusal, is an
+   * answer, and used to be asked for twice in every check of everything.
+   */
+  answered: Set<number>,
   onProgress?: (done: number, total: number) => void,
   /** Leave out matches already priced since then, by whatever run (see StartRunOptions.resuming). */
   freshSince: Date | null = null,
-): Promise<{ ok: number; errored: number }> {
+): Promise<{ ok: number; errored: number; unasked: number }> {
   const { rows: matches } = await query<MatchRow>(
     `SELECT m.id AS match_id, m.product_id, m.competitor_id, m.competitor_url,
-            p.internal_sku, p.ean_mpn, p.gtin, p.mpn
+            p.internal_sku, p.ean_mpn, p.gtin, p.mpn, (unpriced.url IS NOT NULL) AS shows_no_price
      FROM product_matches m
      JOIN products p ON p.id = m.product_id
+     LEFT JOIN competitor_products unpriced
+       ON unpriced.competitor_id = m.competitor_id AND unpriced.url = m.competitor_url
+      AND unpriced.status = 'ok' AND unpriced.price IS NULL
      -- A delisted product is no longer sold by us, so re-checking a
      -- competitor's price for it would only add noise.
      WHERE m.competitor_id = $1 AND m.status = 'confirmed' AND p.delisted_at IS NULL
@@ -896,6 +1050,9 @@ async function scrapeConfirmedMatches(
          SELECT 1 FROM price_observations po
          WHERE po.match_id = m.id AND po.scrape_run_id = $3
        )
+       -- Or read by this check, and showing no price.
+       AND (unpriced.url IS NULL OR unpriced.fetched_at < $5)
+       AND NOT (m.id = ANY($6::bigint[]))
        -- Or, when carrying on after a restart, priced shortly before it.
        AND ($4::timestamptz IS NULL OR NOT EXISTS (
          SELECT 1 FROM price_observations po
@@ -903,8 +1060,8 @@ async function scrapeConfirmedMatches(
            AND po.match_id = m.id AND po.observed_at >= $4
        ))
      ORDER BY m.id
-     ${limit ? 'LIMIT ' + Number(limit) : ''}`,
-    [competitor.id, productIds, runId, freshSince],
+     ${limit != null ? 'LIMIT ' + Number(limit) : ''}`,
+    [competitor.id, productIds, runId, freshSince, runStartedAt, [...answered]],
   );
 
   let ok = 0;
@@ -918,7 +1075,11 @@ async function scrapeConfirmedMatches(
     try {
       const { page, listing } = await fetchAndExtract(competitor, match.competitor_url, {
         unblockerBudget,
+        // Known to show no price: look whether it does now, without starting a
+        // browser every night to be told again that it does not.
+        escalate: !match.shows_no_price,
       });
+      refusals.note(null);
 
       // Is this still the product we matched? Checked here rather than only at
       // discovery, because a stored URL outlives the page it pointed at: a
@@ -929,6 +1090,7 @@ async function scrapeConfirmedMatches(
         { gtin: match.gtin, mpn: match.mpn, eanMpn: match.ean_mpn },
         { gtin: listing.gtin, mpn: listing.mpn, sku: listing.sku, ean: listing.ean },
       );
+      answered.add(Number(match.match_id));
       if (identity.mismatched) {
         await query(
           `UPDATE product_matches SET flagged_at = now(), flag_reason = $2, status = 'rejected' WHERE id = $1`,
@@ -938,6 +1100,12 @@ async function scrapeConfirmedMatches(
               'The URL may have been reused or redirected.',
           ],
         );
+
+        await forgetLookedFor(match.product_id, match.competitor_id);
+        // Its last price no longer counts, so an alert built on it does not either.
+        await resolveAlertsForPair(match.product_id, match.competitor_id).catch((alertErr) => {
+          logger.warn('runner', `alerts not resolved for ${match.internal_sku}: ${(alertErr as Error).message}`);
+        });
 
         await recordRunItem(runId, {
           matchId: match.match_id,
@@ -985,13 +1153,27 @@ async function scrapeConfirmedMatches(
         durationMs: Date.now() - startedAt,
       });
       ok += 1;
+      updateCompetitorProgress(runId, competitor.slug, (entry) => {
+        entry.priced += 1;
+      });
     } catch (err) {
+      refusals.note(err);
       const kind = err instanceof ScrapeError ? err.kind : 'unknown';
+      if (err instanceof ScrapeError && !err.retryable) answered.add(Number(match.match_id));
       // Loud, attributable failure — never a silently wrong price (Spec §5.4).
       logger.error(
         'runner',
         `[${competitor.slug}] ${match.internal_sku} ${match.competitor_url} failed (${kind}): ${(err as Error).message}`,
       );
+
+      // A page that no longer shows a price is kept as that (see
+      // recordCatalogueFailure). Anything else that went wrong says nothing
+      // about the page, and what is known of it stands.
+      if (err instanceof ScrapeError && err.product) {
+        await recordCatalogueFailure(competitor.id, match.competitor_url, err).catch((storeErr) => {
+          logger.warn('runner', `catalogue update failed for ${match.internal_sku}: ${(storeErr as Error).message}`);
+        });
+      }
 
       // A confirmed match whose page has gone is a signal the team wants, not
       // just a run error to scroll past (Spec §5.5).
@@ -1020,7 +1202,7 @@ async function scrapeConfirmedMatches(
     }
   };
   const priceWorker = async (): Promise<void> => {
-    for (;;) {
+    while (!refusals.stopped) {
       const index = nextMatch;
       nextMatch += 1;
       if (index >= matches.length) return;
@@ -1030,9 +1212,8 @@ async function scrapeConfirmedMatches(
     }
   };
   await Promise.all(Array.from({ length: Math.min(pagesAtOnce(competitor), matches.length) }, priceWorker));
-  onProgress?.(matches.length, matches.length);
-
-  return { ok, errored };
+  onProgress?.(done, matches.length);
+  return { ok, errored, unasked: matches.length - done };
 }
 
 /** Search for products that have no confirmed match yet and propose candidates. */
@@ -1041,6 +1222,7 @@ async function discoverUnmatchedProducts(
   competitor: Competitor,
   limit: number | null,
   productIds: number[] | null,
+  refusals: Refusals,
   /** Told after each product has been searched for, and whether it was found. */
   onProduct?: (found: boolean) => void,
 ): Promise<{ ok: number; errored: number; skipped: number }> {
@@ -1078,7 +1260,17 @@ async function discoverUnmatchedProducts(
   let skipped = 0;
   let confirmed = 0;
 
-  for (const product of products) {
+  for (const [index, product] of products.entries()) {
+    if (refusals.stopped) {
+      const rest = products.slice(index).map((entry) => Number(entry.id));
+      await recordNotLookedFor(runId, competitor.id, rest, {
+        status: 'skipped',
+        kind: 'blocked',
+        why: `${competitor.display_name} was turning requests away, so this product was not asked about.`,
+      });
+      skipped += rest.length;
+      break;
+    }
     const confirmedBefore = confirmed;
     await searchOne(product);
     onProduct?.(confirmed > confirmedBefore);
@@ -1104,7 +1296,7 @@ async function discoverUnmatchedProducts(
     }
 
     const startedAt = Date.now();
-    const outcome = await discoverMatchesForProduct(product, competitor, { runId });
+    const outcome = await discoverMatchesForProduct(product, competitor, { runId, refusals });
 
     if (outcome.error) {
       // A competitor simply not stocking one of our products is the normal
@@ -1149,11 +1341,11 @@ async function discoverUnmatchedProducts(
     // of reporting a bare zero that looks identical to never trying.
     const detail =
       outcome.candidatesStored > 0
-        ? `${outcome.candidatesStored} candidate(s) stored, ${outcome.autoConfirmed} auto-confirmed`
+        ? 'Found on their site, by barcode or reference.'
         : outcome.bestAttempt
-          ? `Found ${outcome.candidatesFound} candidate URL(s). The closest match, ` +
-            `${outcome.bestAttempt.url}, was rejected — ${outcome.bestAttempt.reason}.`
-          : `Found ${outcome.candidatesFound} candidate URL(s), but none of them opened successfully.`;
+          ? `Pages whose address resembles it: ${outcome.candidatesFound}. The closest, ` +
+            `${outcome.bestAttempt.url}, is not it: ${outcome.bestAttempt.reason}.`
+          : `Pages whose address resembles it: ${outcome.candidatesFound}. None has a product on it.`;
 
     await recordRunItem(runId, {
       productId: product.id,

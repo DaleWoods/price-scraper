@@ -2,18 +2,11 @@ import { useEffect, useState } from 'react';
 import { api, formatDateTime, type EvidenceBasis } from '../api';
 
 /**
- * What the figures on this page are drawn from.
+ * What the figures on this page are drawn from: how much of our range has a
+ * competitor price, how old those prices are, and when they were last read.
  *
- * The first thing anyone asks of a percentage is how much it is based on, and
- * an unqualified "63% of the range is beaten" invites exactly that challenge.
- * It is also the number most likely to be embarrassing: 63% of a tenth of the
- * catalogue, read a fortnight ago, is a very different claim from 63% of all of
- * it read last night. Saying so before the question is asked costs a line and
- * buys the rest of the page its credibility.
- *
- * Shown on every analytical page so the answer is the same wherever it is
- * read — the same figures described differently in two places is how a
- * meeting stops trusting all of them.
+ * On every page of added-up figures, so that the answer is the same wherever it
+ * is read.
  */
 export function EvidenceStrip({ fascia }: { fascia: string }) {
   const [basis, setBasis] = useState<EvidenceBasis | null>(null);
@@ -37,45 +30,34 @@ export function EvidenceStrip({ fascia }: { fascia: string }) {
 
   if (!basis) return null;
 
+  const days = (count: number) => (count < 1 ? 'today' : `${Math.round(count)} day${Math.round(count) === 1 ? '' : 's'} ago`);
   const thin = basis.coveragePct < 25;
-  const stale = basis.medianPriceAgeDays != null && basis.medianPriceAgeDays >= 7;
-  const ageText =
-    basis.medianPriceAgeDays == null
-      ? 'no prices yet'
-      : basis.medianPriceAgeDays < 1
-        ? 'read today'
-        : `typically ${basis.medianPriceAgeDays.toFixed(0)} day(s) old`;
+  const old = basis.medianPriceAgeDays != null && basis.medianPriceAgeDays >= 7;
 
   return (
-    <div className={`evidence ${thin || stale ? 'evidence--thin' : ''}`}>
+    <div className={`evidence${thin || old ? ' evidence--thin' : ''}`}>
       <span className="evidence__label">Based on</span>
       <span>
-        <strong>{basis.productsCompared.toLocaleString()}</strong> of{' '}
-        {basis.productsPriced.toLocaleString()} products we price
-        {basis.productsPriced > 0 && <> ({basis.coveragePct.toFixed(0)}%)</>}
-      </span>
-      <span aria-hidden="true">·</span>
-      <span>
-        <strong>{basis.competitorsContributing}</strong> of {basis.competitorsEnabled} competitor(s)
-        producing prices
-      </span>
-      <span aria-hidden="true">·</span>
-      <span>
-        prices {ageText}
-        {basis.oldestPriceAgeDays != null && basis.oldestPriceAgeDays >= 14 && (
-          <>, oldest {basis.oldestPriceAgeDays.toFixed(0)} days</>
+        <strong>{basis.productsCompared.toLocaleString('en-GB')}</strong> of the{' '}
+        {basis.productsPriced.toLocaleString('en-GB')} products we price have a competitor price
+        {basis.productsPriced > 0 && basis.productsCompared > 0 && (
+          <> ({basis.coveragePct < 1 ? 'under 1' : basis.coveragePct.toFixed(0)}%)</>
         )}
       </span>
-      {basis.lastRunFinishedAt && (
-        <>
-          <span aria-hidden="true">·</span>
-          <span>last scan {formatDateTime(basis.lastRunFinishedAt)}</span>
-        </>
-      )}
-      {thin && (
-        <span className="evidence__warning">
-          Thin coverage — treat the percentages as indicative
+      {basis.medianPriceAgeDays != null && (
+        <span>
+          typically read <strong>{days(basis.medianPriceAgeDays)}</strong>
+          {basis.oldestPriceAgeDays != null && basis.oldestPriceAgeDays >= 14 && (
+            <>, the oldest {days(basis.oldestPriceAgeDays)}</>
+          )}
         </span>
+      )}
+      <span>
+        prices from <strong>{basis.competitorsContributing}</strong> of {basis.competitorsEnabled} competitors in the last{' '}
+        {basis.windowDays} days
+      </span>
+      {basis.lastRunFinishedAt && (
+        <span>last check ended {formatDateTime(basis.lastRunFinishedAt)}</span>
       )}
     </div>
   );
