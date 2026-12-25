@@ -27,6 +27,11 @@ export function getPool(): pg.Pool {
     max: 10,
     idleTimeoutMillis: 30_000,
     connectionTimeoutMillis: 15_000,
+    // PostgreSQL compiles a query it expects to be long before running it. Ours
+    // take half a second at most, and the compiling took three or four.
+    onConnect: async (client) => {
+      await client.query('SET jit = off');
+    },
   });
 
   pool.on('error', (err) => {

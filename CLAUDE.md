@@ -585,16 +585,21 @@ for problems that have actually happened, with the real numbers.
   `<>`, because price is nullable (`price_visible=FALSE`) and `<>` would
   silently miss both a price disappearing and one appearing.
 - **An INSERT writes a baseline history row with `previous_price` NULL, and
-  that is not a movement.** The report filters it out. Without the baseline, the
+  that is not a change.** What changed leaves it out. Without the baseline, the
   first price we ever held would appear from nowhere at its first change.
-- **`lag()` in the movements query runs over the whole series, not the
-  window.** Filtering observations to the window *before* taking the previous
-  one makes last night's change look like a first sighting, and it vanishes from
-  the report entirely. The window filter belongs in the outer query. The
-  existing `(product_id, competitor_id, observed_at DESC)` index covers this.
-- **The movement summary is computed before any filter is applied.** The
-  headline counts describe what actually happened overnight, not what survived
-  the filter the reader happens to have on. There is a test for exactly this.
+- **What changed sets now beside then; it does not list every change on the
+  way.** `priceChanges.ts` compares today's price, stock and position with the
+  last reading before the period (or the first one in it), a line per product
+  and competitor and one per product for our own price. The page it replaced
+  listed movements, so over a month a price cut and since put back still counted
+  as "Now cheaper than us". Its test compares the SQL with an independent
+  calculation over 1,000 made-up histories. The tiles count everything the other
+  filters select, whichever tile is pressed.
+- **"Nothing has changed" may only be said of what was read.** `read` on the
+  answer counts, per competitor, the prices read in the period, how many of them
+  for the first time, and how many were not. `aboutTheReading` (web/src/changes.ts)
+  puts that in words above the table and in its empty states. The old page said
+  "Nothing moved" after a night on which nothing had been checked at all.
 - **A competitor cutting their price is red, not green.** Everywhere in this app
   green means we are in the better position, so colouring by direction instead
   of by impact would put the alarming change in the reassuring colour — and
@@ -881,6 +886,18 @@ for problems that have actually happened, with the real numbers.
   carries what has had its say to the pass at the end: a price, a page that has
   gone, a refusal. Only a failure that may pass, such as a slow page, is tried
   again there. Pages that had gone used to be fetched twice in every full check.
+- **A page of theirs that is missing twice, half a day apart, has been taken
+  down** (`scraping/missingPages.ts`, migration 032). The match becomes `gone`:
+  its prices stay in the history and count for nothing else, and the product is
+  looked for on their other pages. Before, a price from a page that no longer
+  existed counted for ever. Two things it must keep: other pages of theirs have
+  to have opened since the first miss, or a bad night or a new site of theirs
+  would empty the comparison; and a page we are *forwarded* from to one that is
+  not a product's (by `productUrlPattern`), and that does not name our product,
+  counts as missing, because the price on it is something else's. Asked for a
+  made-up product on 25 December 2026, all three competitors answered 404.
+  Fraser Hart forwards a renamed product to its new address, which is a product
+  page and is read as usual.
 - **Five refusals in a row are five for the whole check, not five for each part
   of it.** One `Refusals` (refusals.ts) is shared by the price pass, the reading
   of a range and the search for single products. Each used to keep its own count
@@ -893,7 +910,14 @@ for problems that have actually happened, with the real numbers.
   held for its site, and the Import page starts with Goldsmiths chosen.
 - **Downloads for people are Excel files, not CSV** (`services/excel.ts`,
   written a row at a time to keep memory flat). In a workbook a barcode is text;
-  in a CSV, Excel turns it into 7.61E+12 on opening. What moved still sends a CSV.
+  in a CSV, Excel turns it into 7.61E+12 on opening.
+- **PostgreSQL's own compiling of queries (JIT) is off for the app's
+  connections** (`onConnect` in db/pool.ts). It compiles any query it expects to
+  be long before running it, and ours are short: with a year of prices (20,000
+  products, 1.08 million prices, on the development machine) What changed took
+  4 to 5.6 seconds with it and about 0.4 without, Market position 1.7 to 2.1 and
+  0.8 to 0.9. `EXPLAIN ANALYZE` shows it as a "JIT" section at the foot. Look
+  there first when a query is slow out of proportion to what it reads.
 - **The words for a check's progress are in `web/src/runProgress.ts`, tested.**
   They are read as statements about a competitor's site. "No product pages could
   be listed for this site" was once shown whenever there was simply nothing new
@@ -908,4 +932,6 @@ for problems that have actually happened, with the real numbers.
 - **Sticky table headings need `overflow: clip` on the card around them.**
   `hidden` makes the card a scroll container and the heading sticks to that
   instead of the window. On a narrow screen the pages under "More" are a menu in
-  the top bar; check a new page can be reached there too.
+  the top bar; check a new page can be reached there too. The bar on a phone has
+  room for three items and More: Admin moves under More there (`only` in
+  App.tsx), and a fourth item wraps it onto two lines.

@@ -37,3 +37,16 @@ describe('SQL functions used in indexes', { skip: !DATABASE_URL && 'DATABASE_URL
     });
   }
 });
+
+describe('the connections the app makes', { skip: !DATABASE_URL && 'DATABASE_URL not set' }, () => {
+  it('do not have PostgreSQL compile each query first', async () => {
+    const { query, closePool } = await import('../src/db/pool.ts');
+    try {
+      // It took three or four seconds over queries that take half of one.
+      const { rows } = await query<{ jit: string }>('SHOW jit');
+      assert.equal(rows[0]!.jit, 'off');
+    } finally {
+      await closePool();
+    }
+  });
+});

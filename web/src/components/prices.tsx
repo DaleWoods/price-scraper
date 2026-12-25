@@ -62,7 +62,16 @@ export function OurPrice({ ours }: { ours: OurOffer }) {
 }
 
 /** What one competitor has for a product: their price, or why there is none. */
-export function TheirPrice({ offer, ours }: { offer: TheirOffer | undefined; ours: OurOffer }) {
+export function TheirPrice({
+  offer,
+  ours,
+  withGap = true,
+}: {
+  offer: TheirOffer | undefined;
+  ours: OurOffer;
+  /** Left off where another percentage stands beside it. */
+  withGap?: boolean;
+}) {
   if (!offer) return <span className="muted">—</span>;
   const note = offer.note ?? undefined;
   switch (offer.state) {
@@ -105,7 +114,7 @@ export function TheirPrice({ offer, ours }: { offer: TheirOffer | undefined; our
           <a className={`price price--link${tone}`} href={offer.url ?? undefined} target="_blank" rel="noreferrer">
             {formatMoney(offer.price)} ↗
           </a>
-          {gap && (
+          {withGap && gap && (
             <span className={`gap gap--${gap.tone}`} title="Their price against ours">
               {gap.tone === 'equal' ? 'Same' : signedPct(gap.pct)}
             </span>
@@ -149,6 +158,48 @@ export function WhereWeStand({ line }: { line: PriceLine }) {
     <span className="small muted" title={STANDING_HELP[standing]}>
       {STANDING_WORDS[standing]}
     </span>
+  );
+}
+
+/** A product in a table: its picture, its name, which opens it, and its page on our site. */
+export function ProductCell({
+  line,
+  onOpen,
+  hrefFor,
+}: {
+  line: PriceLine;
+  /** Clicking its name: open it here… */
+  onOpen?: (line: PriceLine) => void;
+  /** …or go to its own address. */
+  hrefFor?: (line: PriceLine) => string;
+}) {
+  return (
+    <div className="list-product">
+      <ProductImage className="thumb" imageUrl={line.imageUrl} sku={line.sku} width={52} />
+      <div className="list-product__text">
+        <div className="xs list-product__brand">{line.brand}</div>
+        {hrefFor ? (
+          <a className="cell-primary list-product__name" href={hrefFor(line)}>
+            {line.name}
+          </a>
+        ) : (
+          <button type="button" className="cell-primary list-product__name" onClick={() => onOpen?.(line)}>
+            {line.name}
+          </button>
+        )}
+        <div className="cell-secondary xs">
+          <span className="mono">{line.sku}</span>
+          {line.url && (
+            <>
+              {' · '}
+              <a className="nowrap" href={line.url} target="_blank" rel="noreferrer">
+                View on {line.siteName ?? 'our site'} ↗
+              </a>
+            </>
+          )}
+        </div>
+      </div>
+    </div>
   );
 }
 
@@ -206,32 +257,7 @@ export function PriceTable({
             return (
               <tr key={line.id}>
                 <td>
-                  <div className="list-product">
-                    <ProductImage className="thumb" imageUrl={line.imageUrl} sku={line.sku} width={52} />
-                    <div className="list-product__text">
-                      <div className="xs list-product__brand">{line.brand}</div>
-                      {hrefFor ? (
-                        <a className="cell-primary list-product__name" href={hrefFor(line)}>
-                          {line.name}
-                        </a>
-                      ) : (
-                        <button type="button" className="cell-primary list-product__name" onClick={() => onOpen?.(line)}>
-                          {line.name}
-                        </button>
-                      )}
-                      <div className="cell-secondary xs">
-                        <span className="mono">{line.sku}</span>
-                        {line.url && (
-                          <>
-                            {' · '}
-                            <a href={line.url} target="_blank" rel="noreferrer">
-                              View on {line.siteName ?? 'our site'} ↗
-                            </a>
-                          </>
-                        )}
-                      </div>
-                    </div>
-                  </div>
+                  <ProductCell line={line} onOpen={onOpen} hrefFor={hrefFor} />
                 </td>
                 <td className="num">
                   <OurPrice ours={line.ours} />
@@ -265,29 +291,92 @@ export function PriceTable({
   );
 }
 
-const TILE_TONE: Partial<Record<LookupStanding, string>> = {
+/**
+ * How many there are of each kind, each one a filter.
+ *
+ * The five or six people ask about are tiles; the rest are a line of small
+ * buttons under them, shown only when there are any.
+ */
+export function Tiles<Kind extends string>({
+  total,
+  allLabel,
+  counts,
+  main,
+  others,
+  words,
+  help,
+  tone,
+  selected,
+  onSelect,
+  wide = false,
+}: {
+  total: number | undefined;
+  allLabel: string;
+  counts: Partial<Record<Kind, number>> | undefined;
+  main: Kind[];
+  others: Kind[];
+  words: Record<Kind, string>;
+  help: Record<Kind, string>;
+  /** The few whose figure is coloured. */
+  tone: Partial<Record<Kind, 'higher' | 'lower' | 'pending'>>;
+  selected: Kind | null;
+  onSelect: (kind: Kind | null) => void;
+  /** Standing on the page itself rather than inside a card. */
+  wide?: boolean;
+}) {
+  const shown = others.filter((kind) => (counts?.[kind] ?? 0) > 0 || kind === selected);
+  const count = (value: number | undefined) => (value == null ? '—' : value.toLocaleString('en-GB'));
+
+  return (
+    <div className={`standings${wide ? ' standings--wide' : ''}`}>
+      <div className="tallies">
+        {[null, ...main].map((kind) => (
+          <button
+            key={kind ?? 'all'}
+            type="button"
+            className={`tally${selected === kind ? ' tally--active' : ''}${kind && tone[kind] ? ` tally--${tone[kind]}` : ''}`}
+            onClick={() => onSelect(kind)}
+            aria-pressed={selected === kind}
+            title={kind ? help[kind] : undefined}
+          >
+            <span className="tally__value">{count(kind ? counts && (counts[kind] ?? 0) : total)}</span>
+            <span className="tally__label">{kind ? words[kind] : allLabel}</span>
+          </button>
+        ))}
+      </div>
+      {shown.length > 0 && (
+        <div className="standings__more">
+          <span className="small muted">Also:</span>
+          {shown.map((kind) => (
+            <button
+              key={kind}
+              type="button"
+              className={`chip chip--button${selected === kind ? ' chip--active' : ''}`}
+              onClick={() => onSelect(selected === kind ? null : kind)}
+              aria-pressed={selected === kind}
+              title={help[kind]}
+            >
+              {words[kind]} <strong>{count(counts?.[kind] ?? 0)}</strong>
+            </button>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+}
+
+const STANDING_TONE = {
   higher: 'higher',
   lower: 'lower',
   not_checked: 'pending',
   checking: 'pending',
   could_not_check: 'pending',
-};
+} as const;
 
-/**
- * How many products are in each state, each one a filter.
- *
- * The five or six people ask about are tiles; the rest are a line of small
- * buttons under them, shown only when there are any. Together they always add
- * up to the first tile, so nothing is left unaccounted for.
- */
+/** How many products stand where. Together they always add up to the first tile. */
 export function StandingTiles({
-  total,
-  allLabel,
-  counts,
   main,
-  selected,
-  onSelect,
-  wide = false,
+  ...rest
 }: {
   total: number | undefined;
   allLabel: string;
@@ -295,48 +384,16 @@ export function StandingTiles({
   main: LookupStanding[];
   selected: LookupStanding | null;
   onSelect: (standing: LookupStanding | null) => void;
-  /** Standing on the page itself rather than inside a card. */
   wide?: boolean;
 }) {
-  const others = STANDING_ORDER.filter(
-    (standing) => !main.includes(standing) && ((counts?.[standing] ?? 0) > 0 || standing === selected),
-  );
-  const count = (value: number | undefined) => (value == null ? '—' : value.toLocaleString('en-GB'));
-
   return (
-    <div className={`standings${wide ? ' standings--wide' : ''}`}>
-      <div className="tallies">
-        {[null, ...main].map((standing) => (
-          <button
-            key={standing ?? 'all'}
-            type="button"
-            className={`tally${selected === standing ? ' tally--active' : ''}${standing && TILE_TONE[standing] ? ` tally--${TILE_TONE[standing]}` : ''}`}
-            onClick={() => onSelect(standing)}
-            aria-pressed={selected === standing}
-            title={standing ? STANDING_HELP[standing] : undefined}
-          >
-            <span className="tally__value">{count(standing ? counts && (counts[standing] ?? 0) : total)}</span>
-            <span className="tally__label">{standing ? STANDING_WORDS[standing] : allLabel}</span>
-          </button>
-        ))}
-      </div>
-      {others.length > 0 && (
-        <div className="standings__more">
-          <span className="small muted">Also:</span>
-          {others.map((standing) => (
-            <button
-              key={standing}
-              type="button"
-              className={`chip chip--button${selected === standing ? ' chip--active' : ''}`}
-              onClick={() => onSelect(selected === standing ? null : standing)}
-              aria-pressed={selected === standing}
-              title={STANDING_HELP[standing]}
-            >
-              {STANDING_WORDS[standing]} <strong>{count(counts?.[standing] ?? 0)}</strong>
-            </button>
-          ))}
-        </div>
-      )}
-    </div>
+    <Tiles
+      main={main}
+      others={STANDING_ORDER.filter((standing) => !main.includes(standing))}
+      words={STANDING_WORDS}
+      help={STANDING_HELP}
+      tone={STANDING_TONE}
+      {...rest}
+    />
   );
 }

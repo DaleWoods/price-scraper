@@ -79,7 +79,7 @@ another).
 | **§5.4** Scraping | ✅ Done | Sitemap-led catalogue harvest, robots.txt honoured, per-domain rate limiting with jitter, retry with backoff, typed loud failures. Fetches over plain HTTP — which read every page on all five verified sites — and escalates to a browser only where needed. Refusals are diagnosed by cause, and five in a row stop a harvest. Sale prices are flagged from each site's own previous-price markup. |
 | **§5.5** Comparison | ✅ Done | **All products**: our price beside every competitor's in one table, with sale, stock, delivery and the age of each price, and one line saying where we stand. Nine states, one per product, counted over the whole selection. Filter by state, brand or category; search by SKU, name, brand, **EAN or reference**. Downloads as Excel. An uploaded list of SKUs, references or barcodes gets the same table and the same download, in its own order. Every observation is stored, so history accumulates from day one. |
 | **§5.5b** Market position | ✅ Done | Aggregate standing by brand, category and competitor, **split by who was on promotion** so a sale week cannot read as a market shift, plus the live products nothing has compared yet: share cheaper/level/dearer, median gap, widest gap, and a weekly trend. Measured against the cheapest in-stock competitor. Products nobody prices are counted as uncovered rather than as ties. |
-| **§5.5a** Movement report | ✅ Done | A **What moved** page: every price change in the last 1/7/30/90 days — **theirs and ours** — with direction, size, our price, and where we stand now. Summary counts of cuts, rises, new undercuts and resolved ones. CSV export. Our own prices are historised for this (`fascia_price_history`). |
+| **§5.5a** Movement report | ✅ Done | A **What changed** page: prices now against what they were 1/7/30/90 days ago — **theirs and ours** — with who became cheaper than us or stopped being, what sold out or came back, and what was taken down. It says how many prices were read in the period, so silence is not mistaken for no change. Downloads as Excel. Our own prices are historised for this (`fascia_price_history`). |
 | **§5.6** Alerts | ✅ Done (in-app) | Three types: **undercut** (a competitor cheaper than us at one of our sites), **price drop** (a competitor cutting their own price sharply) and **listing gone** (a matched product out of stock or 404ing). Undercut and listing-gone resolve themselves. Thresholds are configurable in Admin. **In-app only** — no email or Slack delivery. |
 | **§5.7** Visual design | ✅ Done | Tokenised palette, typography and spacing; colour-coded price position; tables, cards, drawer drill-in, skeleton loading and toasts. |
 | **§8** Retention | ❌ Pending | Nothing prunes `price_observations`. A retention window still needs agreeing. |
@@ -126,7 +126,7 @@ one npm workspace repo, deployed as a single Docker image.
 ├── competitors/                    # One JSON file per competitor — config, not code
 │   ├── ernest-jones.json           #   five are verified against the live sites;
 │   └── … 10 more                   #   each file's _notes says what was found
-├── migrations/                     # Plain SQL, applied in order on boot (001…031)
+├── migrations/                     # Plain SQL, applied in order on boot (001…032)
 ├── docs/
 │   ├── competitor-verification.md  #   Per-competitor evidence record and procedure
 │   ├── competitor-data-sources-brief.md
@@ -155,6 +155,7 @@ one npm workspace repo, deployed as a single Docker image.
 │   │   ├── sitemap.ts              #   Harvest and survey sitemaps
 │   │   ├── catalogue.ts            #   Read a competitor's range, a page at a time
 │   │   ├── lookedFor.ts            #   Where each product has been looked for
+│   │   ├── missingPages.ts         #   When a page of theirs counts as taken down
 │   │   └── runner.ts               #   Run orchestration and per-target outcomes
 │   ├── services/                   # Comparison, look-ups and lists, Excel
 │   │                               #   downloads, alerts, competitor verification
@@ -164,7 +165,7 @@ one npm workspace repo, deployed as a single Docker image.
     ├── errorKinds.ts               # One shared vocabulary for failure kinds
     ├── standing.ts                 # The words for where a product stands
     ├── components/                 # The price table, progress, logos, history chart
-    └── pages/                      # Check, Comparison, Report, Position, Alerts, Runs, Import, Admin, Guide
+    └── pages/                      # Check, Comparison, Changes, Position, Alerts, Runs, Import, Admin, Guide
 ```
 
 ### Data model (Spec §6)
@@ -177,8 +178,8 @@ one npm workspace repo, deployed as a single Docker image.
 | `competitors` | A monitored site plus its JSONB config, loaded from `competitors/*.json`. |
 | `competitor_urls` | Cached sitemap URLs per competitor, with the path reduced to searchable words. This is the index discovery searches. |
 | `competitor_products` | What each competitor page said when last read: name, barcode, reference, price, stock, delivery. Matching joins to this. |
-| `product_matches` | Product ↔ competitor listing URL, with the evidence for it. A partial unique index enforces one confirmed listing per product per competitor. |
-| `price_observations` | One scraped price point: price, was-price, promo, stock, delivery, source URL, which transport read it, timestamp. **This is the price-history time series.** Read it through the views `current_competitor_prices` and `competitor_prices`, which leave out competitors that are switched off and pages found to be another product. |
+| `product_matches` | Product ↔ competitor listing URL, with the evidence for it. A partial unique index enforces one confirmed listing per product per competitor. `gone` is a page they have taken down: its prices stay in the history and count for nothing else. |
+| `price_observations` | One scraped price point: price, was-price, promo, stock, delivery, source URL, which transport read it, timestamp. **This is the price-history time series.** Read it through the views `current_competitor_prices` and `competitor_prices`, which leave out competitors that are switched off, pages found to be another product and, for today's prices, pages that have been taken down. |
 | `scrape_runs` / `scrape_run_items` | A run and its per-target outcome, so failures are attributable rather than aggregate. Items carry an error kind and, for a refusal, a `block_cause`. |
 | `alerts` | Open/acknowledged/resolved alerts of three types. Two partial unique indexes provide dedupe — see the decisions below. |
 | `alert_settings` | Single-row table holding the thresholds. |
@@ -689,8 +690,8 @@ see [`docs/competitor-data-sources-brief.md`](docs/competitor-data-sources-brief
 | `GET` | `/api/report/evidence` | Coverage, freshness and contributing competitors behind every figure (`?fascia=`) |
 | `GET` | `/api/report/stock-opportunities` | Products where only an out-of-stock rival beats us (`?fascia=`) |
 | `GET` | `/api/report/gaps` | Live products with no competitor price yet (`?fascia=`, `?windowDays=`) |
-| `GET` | `/api/report` | What moved (`?fascia=`, `?days=1\|7\|30\|90`, `?side=`, `?undercutsOnly=1`) |
-| `GET` | `/api/report/export.csv` | The same list as a CSV download |
+| `GET` | `/api/report/changes` | What changed (`?fascia=`, `?days=1\|7\|30\|90`, `?kind=`, `?competitor=`, `?brand=`, `?search=`) |
+| `GET` | `/api/report/changes.xlsx` | The same changes as an Excel download |
 | `GET` | `/api/admin/schedule` | Whether the nightly job is on, and how the last run went |
 | `POST` | `/api/admin/run-nightly` | Run the nightly job now, without affecting the schedule |
 | `GET` | `/api/admin/feed-source` | What is in the feed FTP directory, and the configured patterns |

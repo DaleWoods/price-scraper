@@ -139,7 +139,8 @@ export interface Competitor {
   updated_at: string;
 }
 
-export type MatchStatus = 'pending' | 'confirmed' | 'rejected';
+/** 'gone': it was the right product, until they took the page down. */
+export type MatchStatus = 'pending' | 'confirmed' | 'rejected' | 'gone';
 export type MatchTier = 'ean_mpn_exact' | 'brand_spec_attributes' | 'fuzzy_name_specs' | 'manual';
 
 export interface ProductMatch {

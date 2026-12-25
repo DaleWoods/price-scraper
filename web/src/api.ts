@@ -181,7 +181,7 @@ export interface CoverageEntry {
   competitorSlug: string;
   competitorHasLogo: boolean;
   status: CoverageStatus;
-  /** Why there is no price, in a sentence. Null when there is one. */
+  /** Why there is no price, or why the one there is was not read again, in a sentence. */
   reason: string | null;
   url: string | null;
   lastCheckedAt: string | null;
@@ -372,42 +372,57 @@ export interface PositionAnalysis {
   uncovered: number;
 }
 
-/** One price change — theirs or ours — and what it did to our position. */
-export interface PriceMovement {
-  side: 'competitor' | 'ours';
+export type ChangeKind =
+  | 'cut'
+  | 'raised'
+  | 'now_cheaper'
+  | 'no_longer_cheaper'
+  | 'ours'
+  | 'out_of_stock'
+  | 'back_in_stock'
+  | 'gone';
+
+/** One price that is not what it was at the start of the period. */
+export interface PriceChange {
   productId: number;
-  internalSku: string;
-  productName: string;
-  brand: string;
+  /** Whose price it is. Null for ours. */
   competitorId: number | null;
-  competitorName: string | null;
-  competitorSlug: string | null;
-  competitorHasLogo: boolean;
-  previousPrice: number | null;
+  kinds: ChangeKind[];
+  before: { price: number; onSale: boolean; inStock: boolean | null; seenAt: string | null };
+  /** Null where they have stopped listing it. */
   price: number | null;
+  /** Now minus before. */
   deltaAbs: number | null;
   deltaPct: number | null;
-  changedAt: string;
-  ourPrice: number | null;
-  position: 'lower' | 'equal' | 'higher' | null;
-  currency: string;
+  /** When it was first seen as it is now. */
+  changedAt: string | null;
+  /** For a change of ours: who it left cheaper than us, and who no longer is. */
+  turned: { competitorId: number; kind: ChangeKind }[];
 }
 
-export interface MovementReport {
-  windowDays: number;
-  fascia: { id: number; code: string; name: string } | null;
-  generatedAt: string;
-  summary: {
-    competitorChanges: number;
-    competitorCuts: number;
-    competitorRises: number;
-    ourChanges: number;
-    newlyUndercut: number;
-    undercutResolved: number;
-    productsAffected: number;
-  };
-  movements: PriceMovement[];
-  truncated: boolean;
+/** How much of what one competitor charges was read again in the period. */
+export interface ReadInPeriod {
+  competitorId: number;
+  prices: number;
+  read: number;
+  firstRead: number;
+  lastReadAt: string;
+}
+
+export interface PriceChanges {
+  days: number;
+  site: { code: string; name: string } | null;
+  competitors: WatchedCompetitor[];
+  changes: PriceChange[];
+  /** The products the changes are for, each once. */
+  products: ComparisonRow[];
+  /** How many changes of the kind chosen, and of every kind. */
+  total: number;
+  all: number;
+  counts: Record<ChangeKind, number>;
+  /** How many of our products the filters select, changed or not. */
+  selected: number;
+  read: ReadInPeriod[];
 }
 
 /** The nightly job: whether it is on, and how the last run went. */
@@ -962,23 +977,10 @@ export const api = {
   sitemapCheck: () =>
     request<SitemapCheckResult>('/api/admin/sitemap-check', { method: 'POST' }),
 
-  report: (params: { fascia?: string; days?: number; side?: string; undercutsOnly?: boolean }) => {
-    const search = new URLSearchParams();
-    if (params.fascia) search.set('fascia', params.fascia);
-    if (params.days) search.set('days', String(params.days));
-    if (params.side && params.side !== 'all') search.set('side', params.side);
-    if (params.undercutsOnly) search.set('undercutsOnly', '1');
-    return request<MovementReport>(`/api/report?${search.toString()}`);
-  },
+  changes: (params: Record<string, string | number | null | undefined>) =>
+    request<PriceChanges>(`/api/report/changes${qs(params)}`),
 
-  reportCsvUrl: (params: { fascia?: string; days?: number; side?: string; undercutsOnly?: boolean }) => {
-    const search = new URLSearchParams();
-    if (params.fascia) search.set('fascia', params.fascia);
-    if (params.days) search.set('days', String(params.days));
-    if (params.side && params.side !== 'all') search.set('side', params.side);
-    if (params.undercutsOnly) search.set('undercutsOnly', '1');
-    return `/api/report/export.csv?${search.toString()}`;
-  },
+  changesWorkbookUrl: (params: Record<string, string | number | null | undefined>) => `/api/report/changes.xlsx${qs(params)}`,
 
   evidence: (fascia?: string) =>
     request<EvidenceBasis>(`/api/report/evidence${fascia ? `?fascia=${fascia}` : ''}`),

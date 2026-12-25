@@ -444,12 +444,16 @@ export async function upsertMatch(
        evidence         = EXCLUDED.evidence,
        -- Preserve any human decision; only re-score rows still pending.
        status           = CASE
+                            -- Taken down, and now it is back.
+                            WHEN product_matches.status = 'gone' THEN EXCLUDED.status
                             WHEN product_matches.confirmed_by IS NOT NULL
                                  AND product_matches.confirmed_by <> 'auto'
                               THEN product_matches.status
                             WHEN product_matches.status = 'rejected' THEN 'rejected'
                             ELSE EXCLUDED.status
                           END,
+       missing_since    = CASE WHEN product_matches.status = 'gone' THEN NULL ELSE product_matches.missing_since END,
+       gone_at          = NULL,
        updated_at       = now()
      RETURNING id, status`,
     [

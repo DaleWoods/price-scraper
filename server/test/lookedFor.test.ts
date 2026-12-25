@@ -86,8 +86,8 @@ describe('knowing whether a competitor sells something', { skip: !DATABASE_URL &
       ...bend(index),
     }));
 
-  async function open(theirs: StandInProduct[]): Promise<void> {
-    standIn = await startStandIn(theirs);
+  async function open(theirs: StandInProduct[], otherPages: Record<string, string> = {}): Promise<void> {
+    standIn = await startStandIn(theirs, { otherPages });
     const { config } = standInConfig();
     const { rows } = await query<{ id: number }>(
       `INSERT INTO competitors (slug, display_name, base_url, search_url_pattern, brands, enabled, config)
@@ -366,6 +366,174 @@ describe('knowing whether a competitor sells something', { skip: !DATABASE_URL &
       await new Promise((resolve) => setTimeout(resolve, 25));
     }
     assert.deepEqual(await lookedFor(), ['2', '3', '4', '5']);
+  });
+
+  describe('a page they have taken down', () => {
+    let first = 0;
+    let theirs: StandInProduct[] = [];
+
+    /** What is said of our first product there, on Check prices and on All products. */
+    const answer = async () => {
+      const entry = (await getLookups([first], null))[0]!.competitors.find((competitor) => competitor.slug === SLUG)!;
+      const { getComparison } = await import('../src/services/comparison.ts');
+      const row = (await getComparison({ search: `${SKU}1` })).rows[0]!;
+      return { status: entry.status, price: entry.price, note: entry.note, url: entry.url, standing: row.standing, cheapest: row.bestCompetitorPrice };
+    };
+    const openAlerts = async () =>
+      (await query<{ type: string }>(`SELECT type FROM alerts WHERE product_id = $1 AND state = 'open' ORDER BY type`, [first])).rows.map(
+        (row) => row.type,
+      );
+    /** As if the last check had been that long ago. */
+    const later = (hours: number) =>
+      query(`UPDATE product_matches SET missing_since = missing_since - make_interval(hours => $2) WHERE product_id = $1`, [first, hours]);
+    /** As if a page of theirs had been read that long ago. */
+    const lastRead = (page: string, days: number) =>
+      query(`UPDATE competitor_products SET fetched_at = now() - make_interval(days => $3) WHERE competitor_id = $1 AND url = $2`, [
+        competitorId,
+        standIn!.urlFor(page),
+        days,
+      ]);
+
+    beforeEach(async () => {
+      first = ours.get('1')!;
+      theirs = pages(6);
+      const selling = (product: object) =>
+        `<script type="application/ld+json">${JSON.stringify({ '@type': 'Product', ...product, offers: { '@type': 'Offer', price: '55.00', priceCurrency: 'GBP' } })}</script>`;
+      await open(theirs, {
+        '/c/watches': '<h1>Watches</h1><p>Twelve of them.</p>',
+        '/c/offers': `<h1>Offers</h1>${selling({ name: 'Some Other Watch', brand: 'LookedBrand', sku: '12345' })}`,
+        '/new-site/diver': `<h1>Diver Watch</h1>${selling({ name: 'Diver Watch', brand: 'LookedBrand', gtin13: '7040000000011' })}`,
+      });
+      await query(
+        `INSERT INTO fascia_prices (product_id, fascia_id, price, currency) SELECT $1, id, 120, 'GBP' FROM fascias ORDER BY code LIMIT 1`,
+        [first],
+      );
+      await check(null);
+      const found = await answer();
+      assert.deepEqual([found.status, found.price, found.note, found.standing], ['found', 100, null, 'higher']);
+      assert.deepEqual(await openAlerts(), ['undercut']);
+    });
+
+    it('missing once: the price stands, and it says the page was not there', async () => {
+      theirs[0]!.status = 404;
+      // Twice in one evening is still one bad night of theirs.
+      for (const _ of [1, 2]) {
+        standIn!.requests.length = 0;
+        await check(null);
+        assert.equal(standIn!.hits('p1'), 1);
+        const said = await answer();
+        assert.deepEqual([said.status, said.price, said.standing], ['found', 100, 'higher']);
+        assert.match(said.note ?? '', /was not there/);
+        const { getProductCoverage } = await import('../src/services/comparison.ts');
+        const here = (await getProductCoverage(first)).competitors.find((entry) => entry.competitorSlug === SLUG)!;
+        assert.deepEqual([here.status, here.reason], ['priced', said.note]);
+      }
+      theirs[0]!.status = undefined;
+      await check(null);
+      assert.equal((await answer()).note, null);
+      // Back again, so missing on some other day starts the count afresh.
+      theirs[0]!.status = 404;
+      await later(13);
+      await check(null);
+      assert.equal((await answer()).status, 'found');
+    });
+
+    it('missing half a day later too: it no longer counts anywhere, and is not said to be sold there', async () => {
+      const { getProductHistory, getProductCoverage } = await import('../src/services/comparison.ts');
+      theirs[0]!.status = 404;
+      await check(null);
+      await later(13);
+      const run = await check(null);
+      const said = await answer();
+      assert.deepEqual([said.status, said.price, said.standing, said.cheapest], ['not_found', null, 'not_sold', null]);
+      assert.deepEqual(await openAlerts(), ['listing_gone']);
+      const { rows } = await query<{ error: string }>(
+        `SELECT error FROM scrape_run_items WHERE run_id = $1 AND product_id = $2 AND error_kind = 'not_found'`,
+        [run, first],
+      );
+      assert.match(rows[0]!.error, /no longer counts/);
+      const here = (await getProductCoverage(first)).competitors.find((entry) => entry.competitorSlug === SLUG)!;
+      assert.equal(here.status, 'not_sold');
+      assert.match(here.reason ?? '', /taken down/);
+      // What they used to charge is still what they used to charge.
+      assert.deepEqual((await getProductHistory(first)).map((row) => Number(row.price)), [100]);
+    });
+
+    for (const [page, path] of [['a category', '/c/watches'], ['a page selling something else', '/c/offers']] as const) {
+      it(`sends us on to ${page}: the same as not being there`, async () => {
+        theirs[0]!.forwardedTo = path;
+        await check(null);
+        const once = await answer();
+        assert.deepEqual([once.status, once.price, once.standing], ['found', 100, 'higher']);
+        assert.match(once.note ?? '', /was not there/);
+        await later(13);
+        await check(null);
+        const twice = await answer();
+        assert.deepEqual([twice.status, twice.price, twice.standing], ['not_found', null, 'not_sold']);
+        const { rows } = await query<{ price: string }>('SELECT price FROM price_observations WHERE product_id = $1', [first]);
+        assert.deepEqual(rows.map((row) => Number(row.price)), [100]);
+      });
+    }
+
+    it('sends us on to a page that says it is this product: that is its price', async () => {
+      theirs[0]!.forwardedTo = '/new-site/diver';
+      await check(null);
+      const said = await answer();
+      assert.deepEqual([said.status, said.price, said.note, said.standing], ['found', 55, null, 'higher']);
+    });
+
+    it('missing along with everything else of theirs: their site, not our product', async () => {
+      for (const page of theirs) page.status = 404;
+      await check(null);
+      await later(13);
+      await query(`UPDATE competitor_products SET fetched_at = now() - interval '2 days' WHERE competitor_id = $1`, [competitorId]);
+      await check(null);
+      const said = await answer();
+      assert.deepEqual([said.status, said.price, said.standing], ['found', 100, 'higher']);
+      assert.match(said.note ?? '', /was not there/);
+      // The rest of it is back, and this one is not.
+      for (const page of theirs.slice(1)) page.status = undefined;
+      await query(`UPDATE competitor_products SET fetched_at = now() - interval '8 days' WHERE competitor_id = $1`, [competitorId]);
+      await check(null);
+      await check(null);
+      assert.deepEqual([(await answer()).status, (await answer()).standing], ['not_found', 'not_sold']);
+    });
+
+    it('listed again at another address: found there', async () => {
+      theirs[0]!.status = 404;
+      await check(null);
+      await later(13);
+      theirs[5]!.gtin = '7040000000011';
+      theirs[5]!.price = '95.00';
+      await lastRead('p6', 9);
+      await check(null);
+      const said = await answer();
+      assert.deepEqual([said.status, said.price, said.url, said.standing], ['found', 95, standIn!.urlFor('p6'), 'higher']);
+    });
+
+    it('put back at the same address: found again', async () => {
+      theirs[0]!.status = 404;
+      await check(null);
+      await later(13);
+      await check(null);
+      theirs[0]!.status = undefined;
+      theirs[0]!.price = '105.00';
+      // Looked at again after a week, or when somebody asks after that.
+      for (const products of [null, [first]]) {
+        await query(`UPDATE product_matches SET status = 'gone', gone_at = now() - interval '8 days' WHERE product_id = $1`, [first]);
+        await query(`UPDATE competitor_products SET status = 'gone' WHERE competitor_id = $1 AND url = $2`, [competitorId, standIn!.urlFor('p1')]);
+        await query('UPDATE products SET looked_for = $2 WHERE id = $1', [first, []]);
+        await lastRead('p1', 8);
+        await check(products);
+        const said = await answer();
+        assert.deepEqual([said.status, said.price, said.note, said.standing], ['found', 105, null, 'higher'], String(products));
+      }
+      const { rows } = await query<{ missing: boolean; gone: boolean }>(
+        'SELECT missing_since IS NOT NULL AS missing, gone_at IS NOT NULL AS gone FROM product_matches WHERE product_id = $1',
+        [first],
+      );
+      assert.deepEqual(rows, [{ missing: false, gone: false }]);
+    });
   });
 
   it('with a price of our own, the whole answer follows', async () => {

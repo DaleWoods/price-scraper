@@ -643,6 +643,7 @@ code {
 }
 
 .filter-bar .field { min-width: 150px; }
+.filter-bar .field:not(.field--grow) { max-width: 200px; }
 .filter-bar .field--grow { flex: 1 1 220px; }
 
 .bulk-bar {
@@ -1134,6 +1135,8 @@ code {
 
 /* ---------- Responsive ---------- */
 
+.nav-link--phone { display: none; }
+
 @media (max-width: 960px) {
   .app { grid-template-columns: 1fr; grid-template-rows: auto 1fr; }
 
@@ -1184,11 +1187,14 @@ code {
 
 @media (max-width: 640px) {
   /* Room for the four of them on one line, on the narrowest phone in use. */
-  .sidebar { justify-content: space-between; padding: var(--sp-2); }
+  .sidebar { justify-content: space-between; gap: 0; padding: var(--sp-2) 6px; }
+  .sidebar__main { gap: 0; }
   .sidebar__brand,
   .sidebar__main .nav-link__icon { display: none; }
   .sidebar__main .nav-link,
-  .sidebar__more > summary { padding-inline: 10px; }
+  .sidebar__more > summary { padding-inline: 7px; font-size: 13px; }
+  .nav-link--wide { display: none; }
+  .nav-link--phone { display: flex; }
 
   /* A card's buttons go under its heading instead of over it. */
   .card__header { flex-wrap: wrap; padding: var(--sp-4) var(--sp-5); }
@@ -1481,7 +1487,6 @@ code {
   align-items: baseline;
   gap: var(--sp-1) var(--sp-5);
   padding: var(--sp-2) var(--sp-3);
-  margin-bottom: var(--sp-4);
   border: 1px solid var(--border);
   border-radius: var(--radius-sm);
   background: var(--surface-sunken);
@@ -1874,6 +1879,10 @@ code {
 .table.price-table td:last-child { padding-right: var(--sp-6); }
 .price-table .list-product { min-width: 230px; }
 .price-table .standing { min-width: 140px; }
+
+/* What changed: whose price, by how much, and what came of it */
+.change { display: inline-flex; flex-direction: column; align-items: flex-start; gap: 4px; min-width: 170px; }
+.changes__reading { margin: var(--sp-4) 0 0; }
 
 /* Product photos, from our own image server */
 .product-image--empty { display: grid; place-items: center; color: var(--text-faint); background: var(--surface-sunken); }

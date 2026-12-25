@@ -55,7 +55,7 @@ describe('which competitor prices count', { skip: !DATABASE_URL && 'DATABASE_URL
     return rows[0]!.id;
   }
 
-  /** Two observations, so that What moved has a change to report: twice the price, then the price. */
+  /** Two observations, so that What changed has a change to report: twice the price, then the price. */
   async function priced(productId: number, at: string, price: number, match: 'confirmed' | 'rejected'): Promise<void> {
     const { rows } = await query<{ id: number }>(
       `INSERT INTO product_matches (product_id, competitor_id, competitor_url, confidence, status)
@@ -124,11 +124,11 @@ describe('which competitor prices count', { skip: !DATABASE_URL && 'DATABASE_URL
     assert.deepEqual(analysis.byCompetitor.filter((row) => row.key.startsWith('Count ')).map((row) => row.key), ['Count on']);
   });
 
-  it('What moved: only changes at competitors that count', async () => {
-    const { getPriceMovements } = await import('../src/services/priceMovements.ts');
-    const report = await getPriceMovements({ fasciaId, days: 1, side: 'competitor' });
-    const ours = report.movements.filter((movement) => movement.internalSku.startsWith(PREFIX));
-    assert.deepEqual(ours.map((movement) => [movement.competitorName, movement.price]), [['Count on', 90]]);
+  it('What changed: only changes at competitors that count', async () => {
+    const { getPriceChanges } = await import('../src/services/priceChanges.ts');
+    const { changes, read } = await getPriceChanges({ fasciaCode, brand });
+    assert.deepEqual(changes.map((change) => [change.competitorId, change.price]), [[ids.get('on'), 90]]);
+    assert.deepEqual(read.map((row) => row.competitorId), [ids.get('on')]);
   });
 
   it('coverage: a product priced only by prices that do not count is not covered', async () => {

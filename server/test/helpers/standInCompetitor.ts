@@ -38,6 +38,8 @@ export interface StandInProduct {
   challenge?: boolean;
   /** Defaults to true. False publishes an OutOfStock availability. */
   inStock?: boolean;
+  /** Send whoever asks for this page on to this path, one of `otherPages`. */
+  forwardedTo?: string;
 }
 
 export interface StandIn {
@@ -109,7 +111,11 @@ function productHtml(product: StandInProduct): string {
  */
 export async function startStandIn(
   products: StandInProduct[],
-  options: { extraSitemapPaths?: string[] } = {},
+  options: {
+    extraSitemapPaths?: string[];
+    /** Pages that are not a product's own, by path: a category, say. */
+    otherPages?: Record<string, string>;
+  } = {},
 ): Promise<StandIn> {
   const requests: string[] = [];
   const bySlug = new Map(products.map((product) => [slugFor(product), product]));
@@ -161,6 +167,11 @@ export async function startStandIn(
         );
         return;
       }
+      if (product.forwardedTo) {
+        res.writeHead(301, { location: product.forwardedTo });
+        res.end();
+        return;
+      }
       if (product.status && product.status !== 200) {
         res.writeHead(product.status, { 'content-type': 'text/plain' });
         res.end(`status ${product.status}`);
@@ -168,6 +179,13 @@ export async function startStandIn(
       }
       res.writeHead(200, { 'content-type': 'text/html' });
       res.end(productHtml(product));
+      return;
+    }
+
+    const other = options.otherPages?.[url];
+    if (other != null) {
+      res.writeHead(200, { 'content-type': 'text/html' });
+      res.end(other);
       return;
     }
 

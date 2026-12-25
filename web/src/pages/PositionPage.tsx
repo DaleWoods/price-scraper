@@ -19,7 +19,7 @@ import { STANDING_HELP, STANDING_WORDS } from '../standing';
 /**
  * Our prices against competitors' across a whole range, added up.
  *
- * All products and What moved go product by product. This is the same figures
+ * All products and What changed go product by product. This is the same figures
  * by brand, category and competitor. It says where things stand and stops
  * there: what to do about any of it is not for the app to say.
  */

@@ -10,7 +10,7 @@ import { skusForReference } from '../ownSite/ownIndex.js';
 import { listCompetitors } from '../scraping/competitorRegistry.js';
 import { startRun } from '../scraping/runner.js';
 import type { Standing } from '../domain/types.js';
-import { FAILED_CHECK, priceDelta, standingOf } from './comparison.js';
+import { FAILED_CHECK, notReadAgain, priceDelta, standingOf } from './comparison.js';
 import { resolveProducts } from './productLookup.js';
 
 /**
@@ -412,6 +412,7 @@ export async function getLookups(productIds: number[], runId: number | null): Pr
       };
 
       const match = foundBy.get(key(Number(product.id), Number(competitor.id)));
+      const item = itemBy.get(key(Number(product.id), Number(competitor.id)));
       if (match) {
         const viaReference = (match.evidence?.notes ?? []).some((note) => /reference/i.test(note));
         return {
@@ -427,7 +428,12 @@ export async function getLookups(productIds: number[], runId: number | null): Pr
           title: match.competitor_title,
           seenAt: match.observed_at,
           matchedOn: viaReference ? 'reference' : 'barcode',
-          note: match.price == null && !running ? 'Matched, but the price could not be read this time.' : null,
+          note:
+            match.price != null
+              ? notReadAgain(item, match.observed_at)
+              : running
+                ? null
+                : 'Matched, but the price could not be read this time.',
         };
       }
 
@@ -436,7 +442,6 @@ export async function getLookups(productIds: number[], runId: number | null): Pr
       // established anything. This check's own failure is always said, though,
       // even where an earlier one had looked and found nothing.
       const lookedFor = product.looked_for.some((id) => Number(id) === Number(competitor.id));
-      const item = itemBy.get(key(Number(product.id), Number(competitor.id)));
       if (item?.failed && (!lookedFor || Number(item.run_id) === Number(run?.id))) {
         if (item.error_kind === 'blocked' || item.error_kind === 'robots_disallowed') {
           return { ...base, status: 'blocked', note: 'This retailer turned the check away.' };

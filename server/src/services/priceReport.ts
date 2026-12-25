@@ -82,7 +82,7 @@ export async function* linesFromComparison(
   for await (const row of rows) yield lineFromRow(row, competitors, site);
 }
 
-function lineFromRow(row: ComparisonRow, competitors: WatchedCompetitor[], site: string | null): ReportLine {
+export function lineFromRow(row: ComparisonRow, competitors: WatchedCompetitor[], site: string | null): ReportLine {
   const { product } = row;
   const byId = new Map(row.competitors.map((entry) => [entry.competitorId, entry]));
   return {
@@ -185,10 +185,10 @@ export function linesFromLookups(results: LookupResult[]): ReportLine[] {
   }));
 }
 
-const stockWords = (inStock: boolean | null) => (inStock === false ? 'Out of stock' : inStock ? 'In stock' : null);
+export const stockWords = (inStock: boolean | null) => (inStock === false ? 'Out of stock' : inStock ? 'In stock' : null);
 
 /** The price before a sale. Some pages say "Sale" and not what it was. */
-const beforeSale = (onSale: boolean, wasPrice: number | null) => (onSale ? (wasPrice ?? 'On sale') : null);
+export const beforeSale = (onSale: boolean, wasPrice: number | null) => (onSale ? (wasPrice ?? 'On sale') : null);
 
 /** The columns, left to right: what it is, where it stands, us, the cheapest, then each competitor in full. */
 export function reportColumns(competitors: { slug: string; name: string }[]): SheetColumn<ReportLine>[] {
@@ -256,6 +256,10 @@ export function reportColumns(competitors: { slug: string; name: string }[]): Sh
   ];
 }
 
+/** When a file was made, in words. */
+export const madeNow = () =>
+  new Intl.DateTimeFormat('en-GB', { timeZone: 'Europe/London', dateStyle: 'long', timeStyle: 'short' }).format(new Date());
+
 export async function sendPriceReport(
   res: Response,
   options: {
@@ -270,11 +274,6 @@ export async function sendPriceReport(
     notFound?: string[];
   },
 ): Promise<void> {
-  const made = new Intl.DateTimeFormat('en-GB', {
-    timeZone: 'Europe/London',
-    dateStyle: 'long',
-    timeStyle: 'short',
-  }).format(new Date());
   await sendWorkbook(res, {
     fileName: fileNameFor('prices', options.title),
     sheetName: 'Prices',
@@ -284,7 +283,7 @@ export async function sendPriceReport(
     frozenColumns: 3,
     about: [
       ['Report', options.title],
-      ['Made', made],
+      ['Made', madeNow()],
       ['Products', options.total.toLocaleString('en-GB')],
       ['Showing', options.showing.length > 0 ? options.showing.join(' · ') : 'Everything'],
       ...(options.notFound?.length

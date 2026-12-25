@@ -124,7 +124,7 @@ export async function watchedCompetitors(): Promise<WatchedCompetitor[]> {
   return rows.map((row) => ({ id: Number(row.id), name: row.display_name, slug: row.slug, hasLogo: row.has_logo }));
 }
 
-interface Selection {
+export interface Selection {
   /** A SELECT of id, standing, gap, brand and product_name for every product the filters select. */
   sql: string;
   params: unknown[];
@@ -140,7 +140,7 @@ interface Selection {
  * range is tens of thousands of products on a server with a tenth of a
  * processor. Only the rows about to be shown are then loaded in full.
  */
-async function selectProducts(filters: ComparisonFilters): Promise<Selection> {
+export async function selectProducts(filters: ComparisonFilters): Promise<Selection> {
   // Prices are per fascia, so which one we are comparing against decides
   // "our price" for every row on the page.
   const { rows: fasciaRows } = await query<{ id: number; code: string; name: string }>(
@@ -335,7 +335,7 @@ interface LatestObservationRow {
 }
 
 /** Load the products named, in the order given, with every competitor's latest price against ours. */
-async function buildRows(
+export async function buildRows(
   wanted: { id: number; standing: Standing }[],
   fasciaId: number | null,
   withSpecs = true,
@@ -491,6 +491,30 @@ function round2(value: number): number {
   return Math.round(value * 100) / 100;
 }
 
+/**
+ * Why a price is older than the last check: their page was asked for again
+ * since, and gave none. Null when the price is from the last time of asking.
+ */
+export function notReadAgain(
+  lastTry: { failed: boolean | null; error_kind: string | null; created_at: string | null } | undefined,
+  seenAt: string | null,
+): string | null {
+  if (!lastTry?.failed || lastTry.created_at == null || seenAt == null) return null;
+  if (new Date(lastTry.created_at) <= new Date(seenAt)) return null;
+  switch (lastTry.error_kind) {
+    case 'not_found':
+      return 'Their page was not there at the last check.';
+    case 'no_price_found':
+    case 'implausible_price':
+      return 'Their page showed no price at the last check.';
+    case 'blocked':
+    case 'robots_disallowed':
+      return 'They turned the last check away.';
+    default:
+      return 'Their page could not be read at the last check.';
+  }
+}
+
 /** What one competitor has for one product, in the words the pages use. */
 export type CoverageStatus = 'priced' | 'listed' | 'not_sold' | 'could_not_check' | 'not_checked';
 
@@ -500,13 +524,16 @@ export interface CoverageEntry {
   competitorSlug: string;
   competitorHasLogo: boolean;
   status: CoverageStatus;
-  /** Why there is no price, in a sentence. Null when there is one. */
+  /** Why there is no price, or why the one there is was not read again, in a sentence. */
   reason: string | null;
   /** The page they list it on, when one is known. */
   url: string | null;
   /** When the app last looked at this competitor for this product, whatever came of it. */
   lastCheckedAt: string | null;
 }
+
+const dayOf = (at: string) =>
+  new Intl.DateTimeFormat('en-GB', { timeZone: 'Europe/London', day: 'numeric', month: 'long' }).format(new Date(at));
 
 /**
  * Every competitor's outcome for one product, for the panel that opens beside
@@ -525,6 +552,7 @@ export async function getProductCoverage(productId: number): Promise<{ competito
     price_url: string | null;
     priced_at: string | null;
     match_url: string | null;
+    gone_at: string | null;
     item_failed: boolean | null;
     item_error_kind: string | null;
     item_error: string | null;
@@ -534,6 +562,8 @@ export async function getProductCoverage(productId: number): Promise<{ competito
             (c.logo_data IS NOT NULL) AS competitor_has_logo, c.brands AS competitor_brands,
             p.brand, (c.id = ANY(p.looked_for)) AS looked_for,
             o.source_url AS price_url, o.observed_at AS priced_at, m.competitor_url AS match_url,
+            (SELECT max(g.gone_at) FROM product_matches g
+              WHERE g.product_id = p.id AND g.competitor_id = c.id AND g.status = 'gone') AS gone_at,
             ${FAILED_CHECK} AS item_failed, i.error_kind AS item_error_kind, i.error AS item_error,
             i.created_at AS item_at
        FROM products p
@@ -562,7 +592,8 @@ export async function getProductCoverage(productId: number): Promise<{ competito
         lastCheckedAt: row.item_at,
       };
       if (row.price_url != null) {
-        return { ...base, status: 'priced', reason: null, lastCheckedAt: row.priced_at };
+        const lastTry = { failed: row.item_failed, error_kind: row.item_error_kind, created_at: row.item_at };
+        return { ...base, status: 'priced', reason: notReadAgain(lastTry, row.priced_at), lastCheckedAt: row.priced_at };
       }
       if (row.match_url != null) {
         return {
@@ -571,15 +602,18 @@ export async function getProductCoverage(productId: number): Promise<{ competito
           reason: `${row.competitor_name} lists it, but their page has not given a price we could read.`,
         };
       }
+      const gone = row.gone_at ? `Their page for it was taken down (${dayOf(row.gone_at)}). ` : '';
       if (row.looked_for) {
         const brands = row.competitor_brands ?? [];
         const stocksBrand = brands.length === 0 || brands.some((brand) => brand.toLowerCase() === row.brand.toLowerCase());
         return {
           ...base,
           status: 'not_sold',
-          reason: stocksBrand
-            ? 'Looked for, and nothing they list has the same barcode or reference.'
-            : `${row.competitor_name} is set up here as not selling ${row.brand}.`,
+          reason: !stocksBrand
+            ? `${row.competitor_name} is set up here as not selling ${row.brand}.`
+            : gone
+              ? `${gone}Nothing else they list has the same barcode or reference.`
+              : 'Looked for, and nothing they list has the same barcode or reference.',
         };
       }
       if (row.item_error_kind === 'identity_mismatch') {
@@ -601,7 +635,7 @@ export async function getProductCoverage(productId: number): Promise<{ competito
       return {
         ...base,
         status: 'not_checked',
-        reason: row.item_at ? 'To be looked for again at the next check.' : 'Not looked for here yet.',
+        reason: gone || row.item_at ? `${gone}To be looked for again at the next check.` : 'Not looked for here yet.',
       };
     }),
   };

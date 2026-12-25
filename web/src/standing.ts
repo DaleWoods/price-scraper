@@ -50,3 +50,17 @@ export const STANDING_ORDER: LookupStanding[] = [
   'not_sold',
   'not_checked',
 ];
+
+/**
+ * Why a table of our products is empty: there are some, but none under the tile
+ * pressed; or none match; or this site has none at all.
+ */
+export function whyEmpty(products: number, filtered: boolean): { title: string; body: string } {
+  if (products > 0) return { title: 'None of these', body: 'Choose another tile above to see the rest.' };
+  return filtered
+    ? {
+        title: 'Nothing matches',
+        body: 'This site sells nothing that fits your search and filters. Press Clear, or choose another of our sites.',
+      }
+    : { title: 'No products here', body: 'Collect the feeds on Check prices to load everything this site sells.' };
+}

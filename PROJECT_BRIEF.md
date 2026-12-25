@@ -39,7 +39,7 @@ It is built to do this each night, with nobody present:
 Anybody can also ask it about one product, or give it a list, at any time.
 
 The output is a set of screens anyone can read: where we stand overall, what
-moved overnight, and where we are being undercut.
+changed overnight, and where we are being undercut.
 
 ---
 
@@ -84,7 +84,8 @@ the same gap, opposite responses.
 - **All products** — every product, our price against each competitor's,
   colour-coded: green where we're cheaper, red where they are, with sale prices,
   stock and delivery times beside them. It downloads as an Excel file.
-- **What moved** — everything that changed overnight, theirs and ours.
+- **What changed** — the page to open in the morning: every price that is not what
+  it was, theirs and ours, who is newly cheaper than us, and what has sold out.
 - **Market position** — the strategic view: where we sit by brand, by category,
   by competitor, and whether that's drifting.
 
@@ -143,8 +144,8 @@ the three have been proven.
 | **0 hours** | Person-time per night, once it is running nightly |
 | **3** | Competitors watched, of 11 set up |
 | **Over 500** | Automated tests, all passing — the app checks its own behaviour on every change |
-| **31** | Database upgrades, applied by the app itself when it starts |
-| **~26,000** | Lines of code, written between August and December 2026 |
+| **32** | Database upgrades, applied by the app itself when it starts |
+| **~27,000** | Lines of code, written between August and December 2026 |
 | **10** | Screens, including a built-in user guide written for non-technical staff |
 
 ---

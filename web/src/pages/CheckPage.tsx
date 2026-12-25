@@ -713,7 +713,6 @@ function Verdict({ result }: { result: LookupResult }) {
   const { standing, cheapest } = result;
   const found = result.competitors.filter((row) => row.status === 'found' && row.price != null);
   const names = (rows: { name: string }[]) => rows.map((row) => row.name).join(' and ');
-  const sellers = `${found.length} competitor${found.length === 1 ? '' : 's'}`;
   const gap = cheapest?.deltaAbs != null ? formatMoney(Math.abs(cheapest.deltaAbs)) : null;
   const share = `(${Math.abs(cheapest?.deltaPct ?? 0).toFixed(1)}%)`;
   // Out of stock and cheaper: worth knowing, but nobody can buy it there today.
@@ -729,7 +728,9 @@ function Verdict({ result }: { result: LookupResult }) {
     const theirs = found.find((row) => row.slug === cheapest.slug);
     return (
       <Sentence tone="higher" icon="↓" lead={`${cheapest.name} is ${gap} cheaper than us ${share}`}>
-        {below.length} of {sellers} selling it {below.length === 1 ? 'charges' : 'charge'} less than us
+        {found.length === 1
+          ? 'No other competitor has a price for it'
+          : `${below.length} of ${found.length} competitors selling it ${below.length === 1 ? 'charges' : 'charge'} less than us`}
         {theirs?.onSale ? `. ${cheapest.name}'s price is a sale price` : ''}.{alsoOut}
       </Sentence>
     );
@@ -898,6 +899,7 @@ function CompetitorTile({ row, ours }: { row: Competitor; ours: OurOffer }) {
           </>
         )}
       </div>
+      {offer.note && <div className="small">{offer.note}</div>}
       {offer.url && (
         <a className="btn btn--sm ctile__link" href={offer.url} target="_blank" rel="noreferrer">
           View at {row.name} ↗

@@ -194,7 +194,7 @@ export function GuidePage() {
         ))}
       </Section>
 
-      <Section id="pages" title="The other pages">
+      <Section id="pages" title="The other pages" subtitle="Those not in the menu itself are under More">
         <Term label="All products">
           Everything one of our sites sells, beside every competitor's price. Choose the site first: Goldsmiths,
           Mappin &amp; Webb and Watches of Switzerland can each charge a different price for the same product. Click a
@@ -207,9 +207,21 @@ export function GuidePage() {
           and the next check looks for the product there again. <strong>Check now</strong> checks that one product
           straight away.
         </Term>
-        <Term label="What moved">
-          Every price that changed in the period you choose, theirs and ours, and where that leaves us. A cut by a
-          competitor is red and a rise is green, because of what it means for us. Our own changes are grey.
+        <Term label="What changed">
+          The page to open in the morning. It lists every price that isn't what it was, theirs and ours, over the last 24
+          hours or the last 7, 30 or 90 days, along with anything a competitor has sold out of, has back in stock or has
+          stopped listing. Click a tile to see one kind of change. <strong>Download Excel</strong> gives you the changes
+          your filters select.
+          <br />
+          <br />
+          Each line sets the price now against the price at the start of the period, so a price that was cut and put back
+          in between isn't listed. A cut by a competitor is red and a rise is green, because of what it means for us. Our
+          own changes are grey.
+          <br />
+          <br />
+          A change can only be seen when their page is read again. The line above the table says how many prices were read
+          in the period and how many weren't, so an empty page after a night without a check isn't mistaken for a quiet
+          night.
         </Term>
         <Term label="Market position">
           The same comparison for a whole range at once: by brand, by category and by competitor. It also shows how much
@@ -313,6 +325,12 @@ export function GuidePage() {
           read. It gives up if it was cut off more than a day ago, or a dozen times in a day. Press{' '}
           <strong>Check every product now</strong> again if so. A check you limited yourself on Check history is not
           carried on.
+        </Term>
+        <Term label="If their page has gone">
+          If it is missing once, their price stays, and opening the product says that their page wasn't there at the last
+          check. If it is still missing half a day or more later, the price stops counting and the product is looked for
+          on the rest of their site. When none of their pages can be opened, the fault is taken to be their site's, and
+          every price stays.
         </Term>
         <Term label="If a competitor turns us away">
           After five refusals in a row the app asks them for nothing more until the next check. What it hadn't got to

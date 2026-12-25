@@ -17,6 +17,7 @@ import { raiseListingGoneAlert, resolveAlertsForPair } from '../services/alerts.
 import { closeBrowser } from './browser.js';
 import {
   harvestCatalogue,
+  isProductUrl,
   PAGE_LISTED_DAYS,
   rangeRead,
   recordCatalogueFailure,
@@ -25,6 +26,7 @@ import {
 } from './catalogue.js';
 import { listCompetitors } from './competitorRegistry.js';
 import { forgetLookedFor, recordLookedFor } from './lookedFor.js';
+import { recordMissingPage, recordPageBack } from './missingPages.js';
 import { ScrapeError } from './errors.js';
 import { Refusals } from './refusals.js';
 import { fetchAndExtract } from './fetchAndExtract.js';
@@ -201,6 +203,8 @@ interface MatchRow {
   mpn: string | null;
   /** Their page said what it was and gave no price, the last time it was read. */
   shows_no_price: boolean;
+  /** Their page was not there, the last time it was asked for. */
+  was_missing: boolean;
 }
 
 /**
@@ -230,6 +234,33 @@ export function identityMismatch(
     return { mismatched: true, ours: verdict.ours, theirs: verdict.theirs };
   }
   return { mismatched: false, ours: '', theirs: '' };
+}
+
+/**
+ * Was the request for a product's page sent on to a page that is not one?
+ *
+ * Not every shop answers "not found" for a product it has taken down: some send
+ * the visitor to a category, or the home page. That is the same news, and a
+ * price on the page they are sent to is some other product's, unless the page
+ * says it is this very one. Being sent to another product page is ordinary
+ * (Fraser Hart does it when a product is renamed) and is judged by what that
+ * page says it is.
+ */
+function sentElsewhere(
+  competitor: Competitor,
+  match: MatchRow,
+  finalUrl: string | undefined,
+  published: TheirIdentifiers,
+): ScrapeError | null {
+  if (finalUrl == null || !isProductUrl(competitor, match.competitor_url)) return null;
+  if (isProductUrl(competitor, finalUrl) || isProductUrl(competitor, finalUrl.replace(/[?#].*$/, ''))) return null;
+  const ours = { gtin: match.gtin, mpn: match.mpn, eanMpn: match.ean_mpn };
+  if (compareIdentifiers(ours, published).verdict === 'match') return null;
+  return new ScrapeError(
+    'not_found',
+    `Their page for this product now leads to ${finalUrl}, which is not a product page.`,
+    { url: match.competitor_url, retryable: false },
+  );
 }
 
 /**
@@ -1030,7 +1061,8 @@ async function scrapeConfirmedMatches(
 ): Promise<{ ok: number; errored: number; unasked: number }> {
   const { rows: matches } = await query<MatchRow>(
     `SELECT m.id AS match_id, m.product_id, m.competitor_id, m.competitor_url,
-            p.internal_sku, p.ean_mpn, p.gtin, p.mpn, (unpriced.url IS NOT NULL) AS shows_no_price
+            p.internal_sku, p.ean_mpn, p.gtin, p.mpn, (unpriced.url IS NOT NULL) AS shows_no_price,
+            (m.missing_since IS NOT NULL) AS was_missing
      FROM product_matches m
      JOIN products p ON p.id = m.product_id
      LEFT JOIN competitor_products unpriced
@@ -1080,6 +1112,8 @@ async function scrapeConfirmedMatches(
         escalate: !match.shows_no_price,
       });
       refusals.note(null);
+      const elsewhere = sentElsewhere(competitor, match, page.finalUrl, listing);
+      if (elsewhere) throw elsewhere;
 
       // Is this still the product we matched? Checked here rather than only at
       // discovery, because a stored URL outlives the page it pointed at: a
@@ -1137,6 +1171,7 @@ async function scrapeConfirmedMatches(
         listing,
         { runId, sourceUrl: page.finalUrl, renderedWith: page.renderedWith },
       );
+      if (match.was_missing) await recordPageBack(match.match_id);
 
       // Keep the stored catalogue page in step with what was just read, so the
       // catalogue never lags the prices taken from the same pages.
@@ -1156,8 +1191,12 @@ async function scrapeConfirmedMatches(
       updateCompetitorProgress(runId, competitor.slug, (entry) => {
         entry.priced += 1;
       });
-    } catch (err) {
-      refusals.note(err);
+    } catch (failure) {
+      refusals.note(failure);
+      const nothingRead =
+        failure instanceof ScrapeError && (failure.kind === 'layout_changed' || failure.kind === 'no_price_found');
+      const err =
+        (nothingRead ? sentElsewhere(competitor, match, failure.url, failure.product ?? {}) : null) ?? failure;
       const kind = err instanceof ScrapeError ? err.kind : 'unknown';
       if (err instanceof ScrapeError && !err.retryable) answered.add(Number(match.match_id));
       // Loud, attributable failure — never a silently wrong price (Spec §5.4).
@@ -1177,7 +1216,15 @@ async function scrapeConfirmedMatches(
 
       // A confirmed match whose page has gone is a signal the team wants, not
       // just a run error to scroll past (Spec §5.5).
+      let gone = false;
       if (kind === 'not_found') {
+        gone = await recordMissingPage(
+          { id: match.match_id, productId: match.product_id, competitorId: match.competitor_id, url: match.competitor_url },
+          err,
+        ).catch((storeErr) => {
+          logger.warn('runner', `missing page not recorded for ${match.internal_sku}: ${(storeErr as Error).message}`);
+          return false;
+        });
         await raiseListingGoneAlert(
           match.product_id,
           match.competitor_id,
@@ -1195,7 +1242,10 @@ async function scrapeConfirmedMatches(
         status: 'error',
         errorKind: kind,
         blockCause: err instanceof ScrapeError ? (err.diagnosis?.cause ?? null) : null,
-        error: (err as Error).message,
+        error: gone
+          ? `Their page was not there at two checks, so it has been taken down. Its price no longer counts, and ` +
+            'the product is looked for on their other pages.'
+          : (err as Error).message,
         durationMs: Date.now() - startedAt,
       });
       errored += 1;

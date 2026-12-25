@@ -188,8 +188,8 @@ interface QueueRow {
  *      after one, when somebody is waiting for the answer);
  *   4. the oldest slice of pages already read, so the whole catalogue is
  *      re-checked over `CATALOGUE_REFRESH_DAYS` rather than all on one night;
- *   5. pages that were not products or had gone, once a month, in case that
- *      changed.
+ *   5. pages that had gone, once a week, and those that were not products, once
+ *      a month, in case that changed.
  */
 async function buildQueue(
   competitor: Competitor,
@@ -235,7 +235,7 @@ async function buildQueue(
     } else if (row.status === 'ok') {
       okCount += 1;
       if (age(row) > DAY) stale.push(row.url);
-    } else if (age(row) > 30 * DAY) {
+    } else if (age(row) > (row.status === 'gone' ? 7 : 30) * DAY) {
       dormant.push(row.url);
     }
   }

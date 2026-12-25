@@ -4,7 +4,7 @@ import { api, ApiError } from './api';
 import { Alert } from './components/ui';
 import { AlertsPage } from './pages/AlertsPage';
 import { ComparisonPage } from './pages/ComparisonPage';
-import { ReportPage } from './pages/ReportPage';
+import { ChangesPage } from './pages/ChangesPage';
 import { PositionPage } from './pages/PositionPage';
 import { AdminPage } from './pages/AdminPage';
 import { GuidePage } from './pages/GuidePage';
@@ -17,31 +17,36 @@ interface NavItem {
   to: string;
   label: string;
   icon: string;
+  /** Shown only where the menu has room for it, or only where it has not. */
+  only?: 'wide' | 'phone';
 }
 
+const ADMIN: NavItem = { to: '/admin', label: 'Admin', icon: '⚙️' };
+
 /**
- * The three things the app is for. Everything else is folded under "More":
+ * What the app is for. Everything else is folded under "More":
  * still there for whoever wants it, out of the way of everyone who does not.
  */
 const NAV_ITEMS: NavItem[] = [
   { to: '/check', label: 'Check prices', icon: '🔎' },
   { to: '/comparison', label: 'All products', icon: '📊' },
-  { to: '/admin', label: 'Admin', icon: '⚙️' },
+  { to: '/report', label: 'What changed', icon: '📈' },
+  { ...ADMIN, only: 'wide' },
 ];
 
 const MORE_ITEMS: NavItem[] = [
-  { to: '/report', label: 'What moved', icon: '📈' },
   { to: '/position', label: 'Market position', icon: '🎯' },
   { to: '/alerts', label: 'Alerts', icon: '🔔' },
   { to: '/runs', label: 'Check history', icon: '🔄' },
   { to: '/import', label: 'Import feed', icon: '📥' },
+  { ...ADMIN, only: 'phone' },
   { to: '/guide', label: 'User guide', icon: '📖' },
 ];
 
 const PAGE_META: Record<string, { eyebrow: string; title: string }> = {
   '/check': { eyebrow: 'Price check', title: 'Check prices' },
   '/comparison': { eyebrow: 'Price check', title: 'All products' },
-  '/report': { eyebrow: 'More', title: 'What moved' },
+  '/report': { eyebrow: 'Price check', title: 'What changed' },
   '/position': { eyebrow: 'More', title: 'Market position' },
   '/alerts': { eyebrow: 'More', title: 'Alerts' },
   '/runs': { eyebrow: 'More', title: 'Check history' },
@@ -55,7 +60,10 @@ const MENU_ON_TOP = '(max-width: 960px)';
 
 function NavItemLink({ item, badge }: { item: NavItem; badge?: number }) {
   return (
-    <NavLink to={item.to} className={({ isActive }) => `nav-link${isActive ? ' nav-link--active' : ''}`}>
+    <NavLink
+      to={item.to}
+      className={({ isActive }) => `nav-link${isActive ? ' nav-link--active' : ''}${item.only ? ` nav-link--${item.only}` : ''}`}
+    >
       <span className="nav-link__icon" aria-hidden>
         {item.icon}
       </span>
@@ -149,7 +157,10 @@ export function App() {
         <details
           key={location.pathname}
           className="sidebar__more"
-          open={!window.matchMedia(MENU_ON_TOP).matches && MORE_ITEMS.some((item) => item.to === location.pathname)}
+          open={
+            !window.matchMedia(MENU_ON_TOP).matches &&
+            MORE_ITEMS.some((item) => item.to === location.pathname && item.only !== 'phone')
+          }
         >
           <summary className="sidebar__section">More</summary>
           <nav>
@@ -194,7 +205,7 @@ export function App() {
           <Route path="/" element={<Navigate to="/check" replace />} />
           <Route path="/check" element={<CheckPage />} />
           <Route path="/comparison" element={<ComparisonPage />} />
-          <Route path="/report" element={<ReportPage />} />
+          <Route path="/report" element={<ChangesPage />} />
           <Route path="/position" element={<PositionPage />} />
           <Route path="/alerts" element={<AlertsPage onQueueChange={refreshOpenAlertCount} />} />
           {/* Nothing is matched by likeness any more, so nothing waits for review. */}

@@ -58,8 +58,9 @@ function toListing(row: CatalogueRow): CandidateListing {
  * has gone or has no product on it. A page left out has to be opened.
  *
  * Who made a product, and its barcode, do not change from week to week, so a
- * page read this month will do — unless it gave us nothing to compare. The
- * reading of pages improves, and one read some time ago may give more today.
+ * page read this month will do — unless it gave us nothing to compare, or was
+ * not there. The reading of pages improves, and one read some time ago may give
+ * more today; a page taken down may be back.
  */
 export async function pagesHeld(competitorId: number, urls: string[]): Promise<Map<string, CandidateListing | null>> {
   if (urls.length === 0) return new Map();
@@ -68,7 +69,7 @@ export async function pagesHeld(competitorId: number, urls: string[]): Promise<M
       WHERE competitor_id = $1 AND url = ANY($2::text[]) AND status <> 'error'
         AND (fetched_at > now() - interval '7 days'
              OR (fetched_at > now() - interval '30 days'
-                 AND (status <> 'ok' OR coalesce(gtin, mpn, sku) IS NOT NULL)))`,
+                 AND (status = 'not_product' OR (status = 'ok' AND coalesce(gtin, mpn, sku) IS NOT NULL))))`,
     [competitorId, urls],
   );
   return new Map(rows.map((row) => [row.url, row.status === 'ok' ? toListing(row) : null]));
