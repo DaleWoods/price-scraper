@@ -18,6 +18,7 @@ import {
 } from '../api';
 import { CompetitorLogoUpload } from '../components/CompetitorLogoUpload';
 import { CompetitorLabel } from '../components/CompetitorLogo';
+import { ActivitySection, PeopleSection } from '../components/People';
 import { errorKindLabel } from '../errorKinds';
 import { Alert, Card, EmptyState, PriceAge, Stat, TableSkeleton, useToast } from '../components/ui';
 
@@ -37,6 +38,9 @@ export function AdminPage() {
   const [status, setStatus] = useState<SystemStatus | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  /** Goes up whenever something here has been done that "Who did what" writes down. */
+  const [version, setVersion] = useState(0);
+  const somethingWasDone = useCallback(() => setVersion((current) => current + 1), []);
 
   const load = useCallback(async () => {
     try {
@@ -70,7 +74,15 @@ export function AdminPage() {
         </Alert>
       )}
 
-      <StartAfreshSection onDone={() => void load()} />
+      <PeopleSection onDone={somethingWasDone} />
+      <ActivitySection version={version} />
+
+      <StartAfreshSection
+        onDone={() => {
+          somethingWasDone();
+          void load();
+        }}
+      />
 
       <SystemStatusSection status={status} loading={loading} />
       <ScrapeHealthSection />

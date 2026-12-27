@@ -291,6 +291,8 @@ export interface ScrapeRun {
   product_id: number | null;
   /** Set instead of product_id when the run was scoped to an uploaded list of several products. */
   product_count: number | null;
+  /** The name of whoever started it. Null for one the app started itself. */
+  started_by: string | null;
   ok_count: number;
   error_count: number;
   skipped_count: number;

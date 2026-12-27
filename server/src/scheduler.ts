@@ -1,6 +1,6 @@
 import { ensureOwnIndex } from './ownSite/ownIndex.js';
 import { env } from './config/env.js';
-import { query } from './db/pool.js';
+import { query, waitingForDatabase } from './db/pool.js';
 import { logger } from './lib/logger.js';
 import { ingestFeedsFromSource } from './import/feedIngest.js';
 import { getActiveRunId, startRun } from './scraping/runner.js';
@@ -162,7 +162,7 @@ async function claim(name: string, occurrence: string): Promise<boolean> {
 }
 
 /** Collect feeds, then scan. Exported so Admin can trigger it by hand. */
-export async function runNightlyJob(): Promise<{ feeds: string; scan: string }> {
+export async function runNightlyJob(startedBy: string | null = null): Promise<{ feeds: string; scan: string }> {
   // Shown on Admin as they are, so written to be read there.
   const summary = { feeds: 'Feeds not collected', scan: 'No check started' };
 
@@ -194,7 +194,7 @@ export async function runNightlyJob(): Promise<{ feeds: string; scan: string }> 
     summary.scan = `Check #${underWay} was already running`;
     return summary;
   }
-  const run = await startRun({ mode: 'both', trigger: 'scheduled' });
+  const run = await startRun({ mode: 'both', trigger: 'scheduled', startedBy });
   summary.scan = `Check #${run.id} started`;
 
   return summary;
@@ -221,19 +221,23 @@ async function tick(): Promise<void> {
     logger.info('scheduler', `starting the nightly job (${check.reason})`);
     const startedAt = Date.now();
 
-    try {
-      const summary = await runNightlyJob();
-      await recordRun(
-        NIGHTLY_JOB,
-        'ok',
-        `${summary.feeds}. ${summary.scan}.`,
-        Date.now() - startedAt,
-      );
-      logger.info('scheduler', `nightly job started: ${summary.feeds}; ${summary.scan}`);
-    } catch (err) {
-      await recordRun(NIGHTLY_JOB, 'failed', (err as Error).message, Date.now() - startedAt);
-      logger.error('scheduler', `nightly job failed: ${(err as Error).message}`, err);
-    }
+    // Tonight has been claimed, so nothing else will do it: if the database goes
+    // away meanwhile, wait for it.
+    await waitingForDatabase(async () => {
+      try {
+        const summary = await runNightlyJob();
+        await recordRun(
+          NIGHTLY_JOB,
+          'ok',
+          `${summary.feeds}. ${summary.scan}.`,
+          Date.now() - startedAt,
+        );
+        logger.info('scheduler', `nightly job started: ${summary.feeds}; ${summary.scan}`);
+      } catch (err) {
+        await recordRun(NIGHTLY_JOB, 'failed', (err as Error).message, Date.now() - startedAt);
+        logger.error('scheduler', `nightly job failed: ${(err as Error).message}`, err);
+      }
+    });
   } catch (err) {
     // A tick must never throw: an unhandled rejection here would take the
     // whole process down and stop every future night as well as this one.

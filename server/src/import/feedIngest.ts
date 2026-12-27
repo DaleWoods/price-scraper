@@ -1,4 +1,4 @@
-import { query } from '../db/pool.js';
+import { askingAgain, query, waitingForDatabase } from '../db/pool.js';
 import { env } from '../config/env.js';
 import { logger } from '../lib/logger.js';
 import { importFeed, type FeedImportResult } from './feedImport.js';
@@ -187,10 +187,13 @@ export async function ingestFeedsFromSource(
 
     try {
       item.stage = 'importing';
-      const result = await importFeed({ path: feed.path }, feed.filename, entry.fasciaCode, (step) => {
-        item.rowsRead = step.rows;
-        item.importFraction = step.fraction;
-      });
+      // From the start of the file each time: a feed is saved whole or not at all.
+      const result = await askingAgain(() =>
+        importFeed({ path: feed.path }, feed.filename, entry.fasciaCode, (step) => {
+          item.rowsRead = step.rows;
+          item.importFraction = step.fraction;
+        }),
+      );
       item.importFraction = 1;
       item.rowsRead = result.totalRows;
       item.stage = 'done';
@@ -282,7 +285,7 @@ export function startFeedJob(options: { force?: boolean } = {}): FeedJob {
     progress: [],
   };
   feedJob = job;
-  void ingestFeedsFromSource(options, job.progress)
+  void waitingForDatabase(() => ingestFeedsFromSource(options, job.progress))
     .then((report) => {
       job.report = report;
     })

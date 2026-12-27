@@ -1,5 +1,5 @@
 import { capacity } from '../lib/capacity.js';
-import { query } from '../db/pool.js';
+import { query, waitingForDatabase } from '../db/pool.js';
 import type { Competitor, Product, ScrapeRun } from '../domain/types.js';
 import { logger } from '../lib/logger.js';
 import { env } from '../config/env.js';
@@ -76,6 +76,8 @@ export interface StartRunOptions {
    * runs together never ask a competitor for pages any faster.
    */
   exclusive?: boolean;
+  /** The name of whoever asked for it, shown on Check history. Null when the app did. */
+  startedBy?: string | null;
   /**
    * This run carries on a check of every product that a restart cut off (see
    * resumeInterruptedCheck). What was read shortly before the restart is used
@@ -156,8 +158,9 @@ export async function resumeInterruptedCheck(): Promise<ScrapeRun | null> {
     error: string | null;
     recent: boolean;
     resumes: number;
+    started_by: string | null;
   }>(
-    `SELECT id, status, error,
+    `SELECT id, status, error, started_by,
             started_at > now() - make_interval(hours => $2) AS recent,
             (SELECT count(*)::int FROM scrape_runs
              WHERE trigger = 'resumed' AND started_at > now() - make_interval(hours => $2)) AS resumes
@@ -179,7 +182,7 @@ export async function resumeInterruptedCheck(): Promise<ScrapeRun | null> {
   // Somebody, or the nightly job, got there first.
   if (activeRunId !== null || runStarting) return null;
   logger.info('runner', `run ${last.id} was cut off by a restart; carrying on with it`);
-  return await startRun({ mode: 'both', trigger: 'resumed', resuming: true });
+  return await startRun({ mode: 'both', trigger: 'resumed', resuming: true, startedBy: last.started_by });
 }
 
 /** True while any run, a full check or a single product's, is still working. */
@@ -299,10 +302,16 @@ export async function startRun(options: StartRunOptions = {}): Promise<ScrapeRun
     const productCount = productIds && productIds.length > 1 ? productIds.length : null;
 
     const { rows } = await query<ScrapeRun>(
-      `INSERT INTO scrape_runs (trigger, status, competitor_id, product_id, product_count)
-       VALUES ($1, 'running', $2, $3, $4)
+      `INSERT INTO scrape_runs (trigger, status, competitor_id, product_id, product_count, started_by)
+       VALUES ($1, 'running', $2, $3, $4, $5)
        RETURNING *`,
-      [options.trigger ?? 'manual', options.competitorId ?? null, singleProductId, productCount],
+      [
+        options.trigger ?? 'manual',
+        options.competitorId ?? null,
+        singleProductId,
+        productCount,
+        options.startedBy ?? null,
+      ],
     );
 
     const run = rows[0];
@@ -310,17 +319,9 @@ export async function startRun(options: StartRunOptions = {}): Promise<ScrapeRun
     activeRunId = run.id;
 
     // Deliberately not awaited: the HTTP caller gets the run id immediately.
-    void executeRun(run.id, mode, productIds, options)
-      .catch(async (err) => {
-        logger.error('runner', `run ${run.id} failed: ${(err as Error).message}`, err);
-        await query(
-          `UPDATE scrape_runs SET status = 'failed', error = $2, finished_at = now() WHERE id = $1`,
-          [run.id, (err as Error).message],
-        ).catch(() => undefined);
-      })
-      .finally(() => {
-        activeRunId = null;
-      });
+    void inBackground(run.id, () => executeRun(run.id, mode, productIds, options)).finally(() => {
+      activeRunId = null;
+    });
 
     return run;
   } finally {
@@ -346,25 +347,39 @@ async function startLookupRun(options: StartRunOptions): Promise<ScrapeRun> {
     throw new Error('Only named products can be checked alongside another run.');
   }
   const { rows } = await query<ScrapeRun>(
-    `INSERT INTO scrape_runs (trigger, status, competitor_id, product_id, product_count)
-     VALUES ($1, 'running', $2, $3, $4)
+    `INSERT INTO scrape_runs (trigger, status, competitor_id, product_id, product_count, started_by)
+     VALUES ($1, 'running', $2, $3, $4, $5)
      RETURNING *`,
     [
       options.trigger ?? 'lookup',
       options.competitorId ?? null,
       productIds.length === 1 ? productIds[0] : null,
       productIds.length > 1 ? productIds.length : null,
+      options.startedBy ?? null,
     ],
   );
   const run = rows[0]!;
-  void executeRun(run.id, options.mode ?? 'both', productIds, options).catch(async (err) => {
-    logger.error('runner', `run ${run.id} failed: ${(err as Error).message}`, err);
-    await query(
-      `UPDATE scrape_runs SET status = 'failed', error = $2, finished_at = now() WHERE id = $1`,
-      [run.id, (err as Error).message],
-    ).catch(() => undefined);
-  });
+  void inBackground(run.id, () => executeRun(run.id, options.mode ?? 'both', productIds, options));
   return run;
+}
+
+/**
+ * Do a run's work, and write it down if it fails. If the database goes away
+ * part-way the run waits for it and carries on: one that failed because of it
+ * could not even be recorded as having failed, and said "running" for ever.
+ */
+async function inBackground(runId: number, work: () => Promise<void>): Promise<void> {
+  await waitingForDatabase(async () => {
+    try {
+      await work();
+    } catch (err) {
+      logger.error('runner', `run ${runId} failed: ${(err as Error).message}`, err);
+      await query(`UPDATE scrape_runs SET status = 'failed', error = $2, finished_at = now() WHERE id = $1`, [
+        runId,
+        (err as Error).message,
+      ]);
+    }
+  }).catch((err) => logger.error('runner', `run ${runId} could not be marked as failed: ${(err as Error).message}`));
 }
 
 async function executeRun(

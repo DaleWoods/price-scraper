@@ -11,6 +11,7 @@ import { fetchAndExtract } from '../scraping/fetchAndExtract.js';
 import { UnblockerBudget, unblockerStatus } from '../scraping/unblocker.js';
 import { checkRobots } from '../scraping/robots.js';
 import { env } from '../config/env.js';
+import { record } from '../services/activity.js';
 import {
   MAX_UPLOAD_BYTES,
   clearLogo,
@@ -77,13 +78,17 @@ competitorsRouter.get('/:slug/logo', async (req, res, next) => {
     res.setHeader('Content-Security-Policy', "default-src 'none'; style-src 'unsafe-inline'; sandbox");
     res.setHeader('X-Content-Type-Options', 'nosniff');
     // Logos change rarely, but not never — revalidate rather than pinning a day.
-    res.setHeader('Cache-Control', 'no-cache');
+    res.setHeader('Cache-Control', 'private, no-cache');
     res.setHeader('ETag', `W/"${logo.logo_data.length}-${req.params.slug}"`);
     res.send(logo.logo_data);
   } catch (err) {
     next(err);
   }
 });
+
+async function nameFor(slug: string): Promise<string> {
+  return (await getCompetitorBySlug(slug))?.display_name ?? slug;
+}
 
 /**
  * Fetch logos for competitors that do not have one yet (`?force=1` re-fetches
@@ -92,6 +97,7 @@ competitorsRouter.get('/:slug/logo', async (req, res, next) => {
 competitorsRouter.post('/refresh-logos', async (req, res) => {
   try {
     const results = await refreshAllLogos(req.query.force === '1');
+    await record(req, "Fetched the competitors' logos");
     res.json({
       results,
       fetched: results.filter((r) => r.status === 'fetched').length,
@@ -114,6 +120,7 @@ competitorsRouter.post('/:slug/logo', uploadLogoFile, async (req, res) => {
       return;
     }
     const stored = await setUploadedLogo(req.params.slug!, req.file.buffer, req.file.originalname);
+    await record(req, `Uploaded a logo for ${await nameFor(req.params.slug!)}`);
     res.json({ slug: req.params.slug, ...stored });
   } catch (err) {
     res.status(400).json({ error: (err as Error).message });
@@ -124,6 +131,7 @@ competitorsRouter.post('/:slug/logo', uploadLogoFile, async (req, res) => {
 competitorsRouter.delete('/:slug/logo', async (req, res) => {
   try {
     await clearLogo(req.params.slug!);
+    await record(req, `Removed the logo of ${await nameFor(req.params.slug!)}`);
     res.json({ slug: req.params.slug, cleared: true });
   } catch (err) {
     res.status(400).json({ error: (err as Error).message });
@@ -131,9 +139,11 @@ competitorsRouter.delete('/:slug/logo', async (req, res) => {
 });
 
 /** Re-read competitors/*.json — how a newly added retailer enters the app. */
-competitorsRouter.post('/sync', async (_req, res) => {
+competitorsRouter.post('/sync', async (req, res) => {
   try {
-    res.json({ synced: await syncCompetitorsToDatabase() });
+    const synced = await syncCompetitorsToDatabase();
+    await record(req, "Reloaded the competitors' settings");
+    res.json({ synced });
   } catch (err) {
     res.status(400).json({ error: (err as Error).message });
   }
@@ -155,6 +165,7 @@ competitorsRouter.patch('/:slug', async (req, res, next) => {
       res.status(404).json({ error: 'Competitor not found' });
       return;
     }
+    await record(req, `Switched ${rows[0].display_name} ${enabled ? 'on' : 'off'}`);
     res.json({ competitor: rows[0] });
   } catch (err) {
     next(err);

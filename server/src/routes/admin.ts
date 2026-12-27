@@ -11,6 +11,7 @@ import { feedJobStatus, ingestFeedsFromSource, startFeedJob } from '../import/fe
 import { isFeedSourceConfigured, listFeedDirectory } from '../import/feedSource.js';
 import { runNightlyJob, schedulerStatus } from '../scheduler.js';
 import { isAnyRunInFlight } from '../scraping/runner.js';
+import { nameOf, record } from '../services/activity.js';
 import { startAfresh } from '../services/startAfresh.js';
 import { capacity, heapLimitMb } from '../lib/capacity.js';
 
@@ -252,6 +253,7 @@ adminRouter.post('/fetch-feeds', (req, res) => {
   }
   // Starts the collection and answers at once; the page then asks for
   // progress at GET /fetch-feeds. See startFeedJob for why.
+  if (!feedJobStatus()?.running) void record(req, "Collected the day's feeds");
   res.status(202).json(startFeedJob({ force: req.query.force === '1' }));
 });
 
@@ -279,7 +281,9 @@ adminRouter.post('/start-afresh', async (req, res, next) => {
       res.status(409).json({ error: 'A check is still running. Wait for it to finish, then start afresh.' });
       return;
     }
-    res.json(await startAfresh());
+    const cleared = await startAfresh();
+    await record(req, `Started afresh: cleared every check and ${cleared.pricesRemoved.toLocaleString('en-GB')} competitor prices`);
+    res.json(cleared);
   } catch (err) {
     next(err);
   }
@@ -300,9 +304,11 @@ adminRouter.get('/schedule', async (_req, res, next) => {
  * done nor stops it happening. The runner's own guard is what prevents this
  * overlapping with a scan already in progress.
  */
-adminRouter.post('/run-nightly', async (_req, res, next) => {
+adminRouter.post('/run-nightly', async (req, res, next) => {
   try {
-    res.json(await runNightlyJob());
+    const started = await runNightlyJob(nameOf(req));
+    await record(req, 'Ran the nightly job by hand');
+    res.json(started);
   } catch (err) {
     next(err);
   }

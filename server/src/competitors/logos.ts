@@ -292,7 +292,7 @@ export async function refreshCompetitorLogo(competitor: {
 export async function fetchMissingLogos(): Promise<LogoRefreshResult[]> {
   const { rows } = await query<{ slug: string; display_name: string; base_url: string; logo_url: string | null }>(
     `SELECT slug, display_name, base_url, logo_url FROM competitors
-     WHERE logo_data IS NULL
+     WHERE enabled AND logo_data IS NULL
        AND (logo_attempted_at IS NULL OR logo_attempted_at < now() - interval '1 day')
      ORDER BY display_name`,
   );

@@ -1,8 +1,18 @@
 import { useState, type FormEvent } from 'react';
 import { api, ApiError } from '../api';
+import { PasswordField } from '../components/PasswordField';
+import { SignInFrame } from '../components/SignInFrame';
 import { Alert } from '../components/ui';
 
-export function LoginPage({ onAuthenticated }: { onAuthenticated: () => void }) {
+export function LoginPage({
+  onSignedIn,
+  onUseAppPassword,
+}: {
+  onSignedIn: () => Promise<void>;
+  /** Given only when the app password would let a locked-out Admin back in. */
+  onUseAppPassword?: () => void;
+}) {
+  const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -12,55 +22,49 @@ export function LoginPage({ onAuthenticated }: { onAuthenticated: () => void }) 
     setBusy(true);
     setError(null);
     try {
-      await api.login(password);
-      onAuthenticated();
+      await api.login(email, password);
+      await onSignedIn();
     } catch (err) {
-      setError(err instanceof ApiError ? err.message : 'Sign-in failed');
-    } finally {
+      setError(err instanceof ApiError ? err.message : 'The app did not answer. Try again in a moment.');
       setBusy(false);
     }
   };
 
   return (
-    <div className="login">
-      <form className="login__card" onSubmit={submit}>
-        <div className="login__brand">
-          <div className="sidebar__mark" aria-hidden>
-            PM
-          </div>
-          <div>
-            <h2 style={{ fontSize: 'var(--text-lg)' }}>Competitor Price Monitor</h2>
-            <div className="muted small">Watches of Switzerland Group</div>
-          </div>
-        </div>
-
-        <p className="muted small">
-          This tool uses a single shared password for the MVP. SSO and per-user roles come later.
-        </p>
-
+    <SignInFrame title="Sign in">
+      <form className="login__form" onSubmit={submit}>
         {error && <Alert tone="danger">{error}</Alert>}
-
         <div className="field">
-          <label className="label" htmlFor="password">
-            Password
+          <label className="label" htmlFor="email">
+            Email address
           </label>
           <input
-            id="password"
+            id="email"
             className="input"
-            type="password"
-            autoComplete="current-password"
-            value={password}
-            onChange={(event) => setPassword(event.target.value)}
+            type="email"
+            autoComplete="username"
+            value={email}
+            onChange={(event) => setEmail(event.target.value)}
             autoFocus
             required
           />
         </div>
-
-        <button type="submit" className="btn btn--primary" disabled={busy || !password}>
+        <PasswordField id="password" label="Password" kind="current-password" value={password} onChange={setPassword} />
+        <button type="submit" className="btn btn--primary" disabled={busy}>
           {busy && <span className="spinner" />}
           {busy ? 'Signing in…' : 'Sign in'}
         </button>
       </form>
-    </div>
+      <p className="muted small">
+        New here, or forgotten your password? Ask an Admin to send you a link. You choose your own password with it.
+      </p>
+      {onUseAppPassword && (
+        <p className="small">
+          <button type="button" className="text-button" onClick={onUseAppPassword}>
+            I'm an Admin and I'm locked out
+          </button>
+        </p>
+      )}
+    </SignInFrame>
   );
 }

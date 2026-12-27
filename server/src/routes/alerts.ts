@@ -1,5 +1,6 @@
 import { Router } from 'express';
 import { query } from '../db/pool.js';
+import { record } from '../services/activity.js';
 import { getAlertSettings, updateAlertSettings } from '../services/alertSettings.js';
 
 export const alertsRouter: Router = Router();
@@ -111,7 +112,9 @@ alertsRouter.put('/settings', async (req, res) => {
       patch[field] = body[field];
     }
 
-    res.json(await updateAlertSettings(patch));
+    const saved = await updateAlertSettings(patch);
+    await record(req, 'Changed the alert settings');
+    res.json(saved);
   } catch (err) {
     res.status(400).json({ error: (err as Error).message });
   }
@@ -142,13 +145,16 @@ alertsRouter.post('/:id/acknowledge', async (req, res, next) => {
 });
 
 /** Acknowledge every currently open alert in one action. */
-alertsRouter.post('/acknowledge-all', async (_req, res, next) => {
+alertsRouter.post('/acknowledge-all', async (req, res, next) => {
   try {
     const { rows } = await query(
       `UPDATE alerts SET state = 'acknowledged', acknowledged_at = now()
        WHERE state = 'open'
        RETURNING id`,
     );
+    if (rows.length > 0) {
+      await record(req, `Marked ${rows.length.toLocaleString('en-GB')} alert${rows.length === 1 ? '' : 's'} as seen`);
+    }
     res.json({ acknowledged: rows.length });
   } catch (err) {
     next(err);

@@ -1,5 +1,6 @@
 import { Router } from 'express';
 import { query } from '../db/pool.js';
+import { nameOf, record } from '../services/activity.js';
 import { resolveProducts } from '../services/productLookup.js';
 import { getActiveRunId, startRun, type RunMode } from '../scraping/runner.js';
 import { getRunProgress, latestRunProgress } from '../scraping/runProgress.js';
@@ -132,6 +133,10 @@ runsRouter.post('/', async (req, res) => {
 
     const forceHarvest = req.body?.forceHarvest === true;
 
+    // "Check every product now": everything, everywhere, no cap. Recorded as
+    // such so that one cut off by a restart can be carried on with, which a
+    // run somebody limited on Check history should not be.
+    const everything = mode === 'both' && !competitorId && !limit && !productId && !productIds;
     const run = await startRun({
       mode,
       competitorId,
@@ -139,12 +144,10 @@ runsRouter.post('/', async (req, res) => {
       productId,
       productIds,
       forceHarvest,
-      // "Check every product now": everything, everywhere, no cap. Recorded as
-      // such so that one cut off by a restart can be carried on with, which a
-      // run somebody limited on Scrape runs should not be.
-      trigger:
-        mode === 'both' && !competitorId && !limit && !productId && !productIds ? 'full' : 'manual',
+      startedBy: nameOf(req),
+      trigger: everything ? 'full' : 'manual',
     });
+    if (everything) await record(req, `Started a check of every product (check #${run.id})`);
     res.status(202).json({ run, ...(unresolvedSkus.length > 0 ? { unresolvedSkus } : {}) });
   } catch (err) {
     res.status(409).json({ error: (err as Error).message });
@@ -211,6 +214,7 @@ runsRouter.delete('/:id', async (req, res) => {
       res.status(404).json({ error: 'Run not found' });
       return;
     }
+    await record(req, `Deleted check #${rows[0].id}`);
     res.json({ deleted: rows[0].id, observationsKept: rows[0].observations });
   } catch (err) {
     res.status(400).json({ error: (err as Error).message });
@@ -218,7 +222,7 @@ runsRouter.delete('/:id', async (req, res) => {
 });
 
 /** Clear every run that is not still going. Price observations are untouched. */
-runsRouter.delete('/', async (_req, res) => {
+runsRouter.delete('/', async (req, res) => {
   try {
     const activeId = getActiveRunId();
     const { rows } = await query<{ id: number }>(
@@ -227,6 +231,7 @@ runsRouter.delete('/', async (_req, res) => {
        RETURNING id`,
       [activeId],
     );
+    await record(req, `Deleted ${rows.length.toLocaleString('en-GB')} finished check${rows.length === 1 ? '' : 's'}`);
     res.json({ deleted: rows.length, skippedRunning: activeId !== null });
   } catch (err) {
     res.status(400).json({ error: (err as Error).message });

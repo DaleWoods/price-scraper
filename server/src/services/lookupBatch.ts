@@ -1,4 +1,4 @@
-import { query } from '../db/pool.js';
+import { query, waitingForDatabase } from '../db/pool.js';
 import { logger } from '../lib/logger.js';
 import { skusForReference } from '../ownSite/ownIndex.js';
 import { readOwnProductBySku } from '../ownSite/readOwnProduct.js';
@@ -24,7 +24,11 @@ export const MAX_BATCH = 5000;
 /** Most products read from our own website for one upload. */
 const MAX_OWN_READS = 1000;
 
-export async function startBatch(values: string[], fileName: string | null): Promise<{ batchId: number }> {
+export async function startBatch(
+  values: string[],
+  fileName: string | null,
+  startedBy: string | null = null,
+): Promise<{ batchId: number }> {
   if (looksLikeBinary(values)) {
     throw new LookupError(
       "That file couldn't be read as a list. If it's a spreadsheet, save it as .xlsx or .csv and choose it again.",
@@ -42,22 +46,31 @@ export async function startBatch(values: string[], fileName: string | null): Pro
   }
 
   const { rows } = await query<{ id: number }>(
-    `INSERT INTO lookup_batches (file_name, input_values) VALUES ($1, $2) RETURNING id`,
-    [fileName, cleaned],
+    `INSERT INTO lookup_batches (file_name, input_values, started_by) VALUES ($1, $2, $3) RETURNING id`,
+    [fileName, cleaned, startedBy],
   );
   const batchId = Number(rows[0]!.id);
 
-  void processBatch(batchId, cleaned).catch(async (err) => {
-    logger.error('lookup', `batch ${batchId} failed: ${(err as Error).message}`, err);
-    await query(`UPDATE lookup_batches SET status = 'failed', message = $2 WHERE id = $1`, [
-      batchId,
-      (err as Error).message,
-    ]).catch(() => undefined);
-  });
+  void inBackground(batchId, () => processBatch(batchId, cleaned, startedBy));
   return { batchId };
 }
 
-async function processBatch(batchId: number, values: string[]): Promise<void> {
+/** Work on a list, waiting for the database if it goes away, and write it down if it fails. */
+async function inBackground(batchId: number, work: () => Promise<void>): Promise<void> {
+  await waitingForDatabase(async () => {
+    try {
+      await work();
+    } catch (err) {
+      logger.error('lookup', `list ${batchId} failed: ${(err as Error).message}`, err);
+      await query(`UPDATE lookup_batches SET status = 'failed', message = $2 WHERE id = $1`, [
+        batchId,
+        (err as Error).message,
+      ]);
+    }
+  }).catch((err) => logger.error('lookup', `list ${batchId} could not be marked as failed: ${(err as Error).message}`));
+}
+
+async function processBatch(batchId: number, values: string[], startedBy: string | null): Promise<void> {
   // Everything we already hold, in one query for the whole list.
   const { byValue: found, unresolved: notHeld } = await resolveProducts(values);
   await query(`UPDATE lookup_batches SET processed = $2 WHERE id = $1`, [batchId, values.length - notHeld.length]);
@@ -112,7 +125,12 @@ async function processBatch(batchId: number, values: string[]): Promise<void> {
   // A product no longer in a feed may still be listed on our site; checking
   // it means it is live again for the runner's purposes.
   await query(`UPDATE products SET delisted_at = NULL WHERE id = ANY($1::bigint[])`, [ids]);
-  const run = await startRun({ mode: 'both', productIds: ids, trigger: 'list', exclusive: false });
+  await checkProducts(batchId, ids, startedBy);
+}
+
+/** Start the check that answers a list. */
+async function checkProducts(batchId: number, ids: number[], startedBy: string | null): Promise<void> {
+  const run = await startRun({ mode: 'both', productIds: ids, trigger: 'list', exclusive: false, startedBy });
   await query(`UPDATE lookup_batches SET status = 'checking', run_id = $2 WHERE id = $1`, [batchId, run.id]);
 }
 
@@ -140,8 +158,14 @@ export interface BatchResult {
  * off is checked again. A check is harmless to repeat.
  */
 export async function resumeBatches(): Promise<void> {
-  const { rows: unfinished } = await query<{ id: number; status: string; input_values: string[]; product_ids: string[] }>(
-    `SELECT id, status, input_values, product_ids FROM lookup_batches
+  const { rows: unfinished } = await query<{
+    id: number;
+    status: string;
+    input_values: string[];
+    product_ids: string[];
+    started_by: string | null;
+  }>(
+    `SELECT id, status, input_values, product_ids, started_by FROM lookup_batches
      WHERE status IN ('finding', 'checking') AND created_at > now() - interval '2 days'
      ORDER BY id DESC`,
   );
@@ -163,14 +187,9 @@ export async function resumeBatches(): Promise<void> {
     const batchId = Number(batch.id);
     logger.info('lookup', `resuming list ${batchId} (${batch.status}) after a restart`);
     if (batch.status === 'finding' || batch.product_ids.length === 0) {
-      void processBatch(batchId, batch.input_values).catch((err) =>
-        logger.error('lookup', `resumed list ${batchId} failed: ${(err as Error).message}`),
-      );
+      void inBackground(batchId, () => processBatch(batchId, batch.input_values, batch.started_by));
     } else {
-      const ids = batch.product_ids.map(Number);
-      void startRun({ mode: 'both', productIds: ids, trigger: 'list', exclusive: false })
-        .then((run) => query(`UPDATE lookup_batches SET run_id = $2 WHERE id = $1`, [batchId, run.id]))
-        .catch((err) => logger.error('lookup', `resumed list ${batchId} failed: ${(err as Error).message}`));
+      void inBackground(batchId, () => checkProducts(batchId, batch.product_ids.map(Number), batch.started_by));
     }
   }
 }
@@ -222,7 +241,15 @@ export async function getBatch(batchId: number): Promise<BatchResult | null> {
 }
 
 export async function recentBatches(): Promise<
-  { id: number; fileName: string | null; status: string; total: number; products: number; createdAt: string }[]
+  {
+    id: number;
+    fileName: string | null;
+    status: string;
+    total: number;
+    products: number;
+    startedBy: string | null;
+    createdAt: string;
+  }[]
 > {
   const { rows } = await query<{
     id: number;
@@ -230,10 +257,11 @@ export async function recentBatches(): Promise<
     status: string;
     total: number;
     products: number;
+    started_by: string | null;
     created_at: string;
   }>(
     `SELECT id, file_name, status, cardinality(input_values) AS total,
-            cardinality(product_ids) AS products, created_at
+            cardinality(product_ids) AS products, started_by, created_at
      FROM lookup_batches ORDER BY id DESC LIMIT 8`,
   );
   return rows.map((row) => ({
@@ -242,6 +270,7 @@ export async function recentBatches(): Promise<
     status: row.status,
     total: row.total,
     products: row.products,
+    startedBy: row.started_by,
     createdAt: row.created_at,
   }));
 }

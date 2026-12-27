@@ -1,4 +1,5 @@
 import { withTransaction } from '../db/pool.js';
+import { webAddress } from '../lib/webAddress.js';
 import { canonicalAttributeName } from '../matching/attributes.js';
 import { ownSiteFor } from '../ownSite/readOwnProduct.js';
 import { openTabular } from './parseTabular.js';
@@ -490,11 +491,9 @@ export async function importFeed(
         gtin: rawGtin && !isDamagedIdentifier(rawGtin) ? rawGtin : null,
         mpn: rawMpn && !isDamagedIdentifier(rawMpn) ? rawMpn : null,
         category: get('product_type') || null,
-        link: get('link') || null,
-        // Feeds spell it either way. Only a web address is kept.
-        image: /^https?:\/\//i.test(get('image_link') || get('imagelink'))
-          ? get('image_link') || get('imagelink')
-          : null,
+        link: webAddress(get('link')),
+        // Feeds spell it either way.
+        image: webAddress(get('image_link') || get('imagelink')),
         specs: JSON.stringify(specs),
         price,
         outOfStock,

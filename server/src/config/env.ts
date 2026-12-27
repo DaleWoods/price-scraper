@@ -25,12 +25,19 @@ export const env = {
   get databaseUrl(): string {
     return required('DATABASE_URL');
   },
+  get hasDatabaseUrl(): boolean {
+    return Boolean(process.env.DATABASE_URL?.trim());
+  },
   nodeEnv: process.env.NODE_ENV ?? 'development',
   port: optionalInt('PORT', 3001),
 
-  /** Optional shared-password gate. Auth is disabled when unset (Spec §7, MVP). */
-  appPassword: process.env.APP_PASSWORD?.trim() || null,
-  sessionSecret: process.env.SESSION_SECRET?.trim() || null,
+  /**
+   * Makes the first Admin, and lets one back in after it is changed. Nobody
+   * signs in with it day to day: see services/people.ts.
+   */
+  get appPassword(): string | null {
+    return process.env.APP_PASSWORD?.trim() || null;
+  },
 
   /** Polite, identifiable UA (Spec §9). Competitor config may override. */
   scraperUserAgent:

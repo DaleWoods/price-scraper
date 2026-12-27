@@ -699,6 +699,8 @@ export interface ScrapeRun {
   product_name?: string | null;
   /** Set instead of product_sku when the run was scoped to an uploaded list of several products. */
   product_count?: number | null;
+  /** The name of whoever started it. Null for one the app started itself. */
+  started_by?: string | null;
   ok_count: number;
   error_count: number;
   skipped_count: number;
@@ -728,14 +730,30 @@ export class ApiError extends Error {
    * get past it, which is the part worth putting on screen.
    */
   readonly diagnosis: BlockDiagnosis | undefined;
+  /** Why the app can't reach its database, when that is what went wrong. */
+  readonly reason: string | undefined;
 
-  constructor(message: string, status: number, kind?: string, diagnosis?: BlockDiagnosis) {
+  constructor(message: string, status: number, kind?: string, diagnosis?: BlockDiagnosis, reason?: string) {
     super(message);
     this.name = 'ApiError';
     this.status = status;
     this.kind = kind;
     this.diagnosis = diagnosis;
+    this.reason = reason;
   }
+}
+
+let accessChanged: (() => void) | null = null;
+
+/**
+ * Be told when the server turns this browser away: signed out after two weeks,
+ * removed, or no longer an Admin. Returns how to stop being told.
+ */
+export function onAccessChanged(tell: () => void): () => void {
+  accessChanged = tell;
+  return () => {
+    if (accessChanged === tell) accessChanged = null;
+  };
 }
 
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
@@ -765,13 +783,16 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
 
   if (!response.ok) {
     const body = payload as
-      | { error?: string; kind?: string; diagnosis?: BlockDiagnosis | null }
+      | { error?: string; kind?: string; reason?: string; diagnosis?: BlockDiagnosis | null }
       | null;
+    // Signed out, or no longer allowed: the page around this one is out of date.
+    if ((response.status === 401 || response.status === 403) && !path.startsWith('/api/auth/')) accessChanged?.();
     throw new ApiError(
       body?.error ?? `Request failed (${response.status})`,
       response.status,
       body?.kind,
       body?.diagnosis ?? undefined,
+      body?.reason,
     );
   }
 
@@ -867,7 +888,44 @@ export interface RecentBatch {
   status: string;
   total: number;
   products: number;
+  startedBy?: string | null;
   createdAt: string;
+}
+
+/** Somebody who can use the app. An Admin can do everything; everybody else, all but settings and deleting. */
+export interface Person {
+  id: number;
+  name: string;
+  email: string;
+  isAdmin: boolean;
+}
+
+/** What to show whoever has opened the app. See sessionInfo on the server for each state. */
+export interface SessionInfo {
+  state: 'open' | 'signed_in' | 'signed_out' | 'set_up' | 'no_app_password';
+  person: Person | null;
+  /** The app password has been changed since it was used, so it lets an Admin back in. */
+  appPasswordWorks: boolean;
+}
+
+export interface ListedPerson extends Person {
+  /** `waiting`: has a link they have not used yet. `link_ended`: it ran out before they did. */
+  state: 'active' | 'waiting' | 'link_ended';
+  linkExpiresAt: string | null;
+  lastSeenAt: string | null;
+}
+
+/** A link that lets one person choose a password. Shown once: only the person who made it ever has it. */
+export interface OneTimeLink {
+  token: string;
+  expiresAt: string;
+}
+
+export interface ActivityLine {
+  id: number;
+  happenedAt: string;
+  name: string;
+  what: string;
 }
 
 export const api = {
@@ -888,13 +946,31 @@ export const api = {
     request<{ productId: number }>('/api/lookup', { method: 'POST', body: JSON.stringify({ query }) }),
   lookupResult: (productId: number) => request<LookupResult>(`/api/lookup/${productId}`),
   recentLookups: () => request<{ recent: RecentLookup[] }>('/api/lookup/recent'),
-  session: () => request<{ authEnabled: boolean; authenticated: boolean }>('/api/auth/session'),
-  login: (password: string) =>
-    request<{ authenticated: boolean }>('/api/auth/login', {
-      method: 'POST',
-      body: JSON.stringify({ password }),
-    }),
+  session: () => request<SessionInfo>('/api/auth/session'),
+  login: (email: string, password: string) =>
+    request<{ person: Person }>('/api/auth/login', { method: 'POST', body: JSON.stringify({ email, password }) }),
   logout: () => request<unknown>('/api/auth/logout', { method: 'POST' }),
+  /** Make the first Admin, or let one who is locked out back in, with the app password. */
+  setUp: (body: { appPassword: string; name: string; email: string; password: string }) =>
+    request<{ person: Person }>('/api/auth/set-up', { method: 'POST', body: JSON.stringify(body) }),
+  whoseLink: (token: string) =>
+    request<{ name: string; email: string; hasPassword: boolean }>('/api/auth/link', {
+      method: 'POST',
+      body: JSON.stringify({ token }),
+    }),
+  acceptLink: (token: string, password: string) =>
+    request<{ person: Person }>('/api/auth/link/accept', { method: 'POST', body: JSON.stringify({ token, password }) }),
+  changePassword: (current: string, next: string) =>
+    request<{ changed: boolean }>('/api/auth/password', { method: 'POST', body: JSON.stringify({ current, next }) }),
+
+  people: () => request<{ people: ListedPerson[] }>('/api/people'),
+  addPerson: (body: { name: string; email: string; isAdmin: boolean }) =>
+    request<{ person: Person; link: OneTimeLink }>('/api/people', { method: 'POST', body: JSON.stringify(body) }),
+  newLink: (id: number) => request<{ person: Person; link: OneTimeLink }>(`/api/people/${id}/link`, { method: 'POST' }),
+  setAdmin: (id: number, isAdmin: boolean) =>
+    request<{ person: Person }>(`/api/people/${id}`, { method: 'PATCH', body: JSON.stringify({ isAdmin }) }),
+  removePerson: (id: number) => request<{ removed: Person }>(`/api/people/${id}`, { method: 'DELETE' }),
+  activity: () => request<{ activity: ActivityLine[] }>('/api/people/activity'),
 
   comparison: (filters: Record<string, string | number | null | undefined>) =>
     request<ComparisonResponse>(`/api/comparison${qs(filters)}`),

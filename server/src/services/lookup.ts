@@ -26,7 +26,11 @@ import { resolveProducts } from './productLookup.js';
 /** A message meant for the person using the page. */
 export class LookupError extends Error {}
 
-export async function startLookup(input: string, preferredFasciaCode?: string | null): Promise<{ productId: number }> {
+export async function startLookup(
+  input: string,
+  preferredFasciaCode?: string | null,
+  startedBy: string | null = null,
+): Promise<{ productId: number }> {
   const text = input.trim();
   if (!text) throw new LookupError('Enter a product URL, SKU, manufacturer reference or barcode.');
 
@@ -81,7 +85,7 @@ export async function startLookup(input: string, preferredFasciaCode?: string | 
 
   if (own) productId = await saveOwnProduct(own, productId);
   await query('UPDATE products SET looked_up_at = now(), delisted_at = NULL WHERE id = $1', [productId]);
-  await startRun({ mode: 'both', productId, trigger: 'lookup', exclusive: false });
+  await startRun({ mode: 'both', productId, trigger: 'lookup', exclusive: false, startedBy });
   return { productId: productId! };
 }
 

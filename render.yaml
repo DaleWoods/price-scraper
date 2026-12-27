@@ -18,7 +18,11 @@ services:
     runtime: docker
     dockerfilePath: ./Dockerfile
 
-    plan: starter # Playwright needs more memory than the free plan allows.
+    # Free, because the owner has not agreed to pay for one (27 December 2026).
+    # Where the app is linked to this file, Render applies a change to it by
+    # itself and overwrites what was chosen in the dashboard. So this line is
+    # changed in the same step as moving to a paid plan, and never before.
+    plan: free
     region: frankfurt # Closest region to UK traffic.
     branch: main
 
@@ -31,12 +35,9 @@ services:
       # Set in the Render dashboard — never committed.
       - key: DATABASE_URL
         sync: false
+      # Makes the first Admin account, once. Everybody else is added in the app.
       - key: APP_PASSWORD
         sync: false
-
-      # Generated once by Render and kept stable across deploys.
-      - key: SESSION_SECRET
-        generateValue: true
 
       # Quoted: the value contains ": ", which YAML would otherwise read as a
       # nested mapping. Put a real contact address here before go-live.

@@ -15,7 +15,7 @@ import { STANDING_HELP, STANDING_ORDER, STANDING_WORDS } from '../standing';
  */
 
 /** Shown at the foot of the page so staleness is visible rather than assumed. */
-const GUIDE_UPDATED = '25 December 2026';
+const GUIDE_UPDATED = '28 December 2026';
 
 function Section({
   id,
@@ -51,6 +51,7 @@ const CONTENTS = [
   ['start-here', 'Start here: Check prices'],
   ['reading', 'Reading the table'],
   ['pages', 'The other pages'],
+  ['people', 'Signing in, and who can do what'],
   ['matching', 'How it knows it is the same product'],
   ['checks', 'What happens in a check'],
   ['gotchas', 'Things that will bite you'],
@@ -203,9 +204,9 @@ export function GuidePage() {
           <br />
           <br />
           Click a product for its detail: each competitor's answer and the reason where there is no price, their prices
-          over time, and every price ever read. <strong>Remove</strong> takes away a competitor's price that is wrong,
-          and the next check looks for the product there again. <strong>Check now</strong> checks that one product
-          straight away.
+          over time, and every price ever read. <strong>Check now</strong> checks that one product straight away. Admins
+          also see <strong>Remove</strong>, which takes away a competitor's price that is wrong; the next check looks for
+          the product there again.
         </Term>
         <Term label="What changed">
           The page to open in the morning. It lists every price that isn't what it was, theirs and ours, over the last 24
@@ -240,20 +241,27 @@ export function GuidePage() {
           <br />
           <br />
           The first and last close by themselves when they stop being true. A price drop stays until somebody marks it as
-          seen, which only takes it off the list. How big a difference has to be is set in{' '}
+          seen, which takes it off the list for everybody. An Admin sets how big a difference has to be, in{' '}
           <strong>Admin → Alerts</strong>. For "They're cheaper" there are two figures, a percentage and an amount, and
           both have to be met. They start at zero, so every difference raises one, even a penny.
         </Term>
         <Term label="Check history">
-          Every check and what came of it, product by product. You can also start a check of part of the range here, for
-          one competitor or a few products, and add a product by hand to try something that is in none of our feeds. A
-          product added by hand stays until you delete it (open it on All products), or until a feed starts listing it.
+          Every check, who started it, and what came of it, product by product. You can also start a check of part of the
+          range here, for one competitor or a few products, and add a product by hand to try something that is in none of
+          our feeds. A product added by hand stays until an Admin deletes it (open it on All products), or until a feed
+          starts listing it.
         </Term>
         <Term label="Import feed">
           For loading a feed file by hand. <strong>Collect today's feeds</strong> on Check prices does the same without
           anybody touching the file, which is safer: see the first warning below.
         </Term>
         <Term label="Admin">
+          Only Admins see this page. <strong>People</strong> is where they add and remove everybody else, described{' '}
+          <a href="#people">below</a>. <strong>Who did what</strong> lists the last 50 things that were deleted or
+          changed, feeds that were loaded, and checks of every product, with who did it and when. Who started any other
+          check is on Check history.
+          <br />
+          <br />
           <strong>System status</strong> says what the app holds and when prices were last read.{' '}
           <strong>Competitors</strong> switches each one on or off; only those switched on are checked or shown.{' '}
           <strong>Nightly job</strong> collects the feeds and checks every product each night, once it has been switched
@@ -266,8 +274,44 @@ export function GuidePage() {
           <strong>Test one of their pages</strong> shows exactly what the app sees on a single page.
           <br />
           <br />
-          <strong>Start afresh</strong> clears every competitor price, match, alert and check, and keeps our products and
-          our own prices.
+          <strong>Start afresh</strong> clears every competitor price, match, alert and check, and keeps our products, our
+          own prices and everybody's account.
+        </Term>
+      </Section>
+
+      <Section id="people" title="Signing in, and who can do what" subtitle="Everybody has an account of their own">
+        <Term label="Your account">
+          You sign in with your email address and a password only you know. Not even an Admin can see it. You stay signed
+          in on that computer until you press <strong>Sign out</strong>, or until 14 days go by without you opening the
+          app. To change your password, click your name at the top of any page. On a phone, it's{' '}
+          <strong>More → Your account</strong>.
+        </Term>
+        <Term label="If you forget your password">
+          Ask an Admin for a new link, and choose another password with it.
+        </Term>
+        <Term label="Team">
+          Can look at every page except Admin and download from it, check prices, upload lists, collect or import our
+          feeds, start any check, add a product by hand, and mark alerts as seen.
+        </Term>
+        <Term label="Admin">
+          Can do all of that. Only an Admin can change settings, delete anything, or decide who can use the app. It's
+          worth having two, so that one can let the other back in.
+        </Term>
+        <Term label="Adding somebody">
+          Go to <strong>Admin → People</strong>, type their name and email address, and press <strong>Add person</strong>.
+          The app gives you a link to send them, because it doesn't send emails itself. They choose their own password
+          with it and they're in. The link works once, for 7 days. <strong>New link</strong> makes another, and the one
+          before it stops working.
+        </Term>
+        <Term label="When somebody leaves">
+          Press <strong>Remove</strong> beside their name. They're signed out straight away and can't sign in again. What
+          they did stays under their name in Check history and Who did what.
+        </Term>
+        <Term label="If no Admin can get in">
+          Whoever looks after the hosting can change <span className="mono">APP_PASSWORD</span>, on the app's Environment
+          page in Render. The sign-in page then shows <strong>I'm an Admin and I'm locked out</strong>. The app password
+          isn't a way for everybody to sign in any more: it makes the first account, and after that it works once each
+          time it's changed.
         </Term>
       </Section>
 
@@ -324,7 +368,8 @@ export function GuidePage() {
           The check carries on by itself about a minute after the app is back, without reading again what it had just
           read. It gives up if it was cut off more than a day ago, or a dozen times in a day. Press{' '}
           <strong>Check every product now</strong> again if so. A check you limited yourself on Check history is not
-          carried on.
+          carried on. If only the app's database is away for a while, a check waits for it and carries on from where it
+          was.
         </Term>
         <Term label="If their page has gone">
           If it is missing once, their price stays, and opening the product says that their page wasn't there at the last
@@ -369,9 +414,19 @@ export function GuidePage() {
           The nightly job has the same problem. It is due at 3 in the morning, when nobody is using the app, so on the
           free plan it only runs if somebody opens the app before 7. A paid plan doesn't sleep.
         </Alert>
-        <Alert tone="info" title="“Cannot reach the API” usually means the app is starting up">
-          Wait a minute and reload the page. The app also restarts when it is updated, and if it uses more memory than
-          the hosting plan allows, as happened on 17 November 2026. <strong>Admin → System status → Server memory</strong>{' '}
+        <Alert tone="warn" title="A free database is deleted about six weeks after it was made">
+          If the app's database is on Render's free plan, it stops working 30 days after it was made, and Render deletes it
+          two weeks after that. Everything the app holds goes with it: prices and their history, lists, settings and
+          everybody's account. A database that's paid for doesn't have this limit.
+          <br />
+          <br />
+          The app then says <strong>The app can't reach its database</strong>, and that page has the steps for making a new
+          one. If you already had the app open, refresh it to see that page. Once that's done, make your own account with the app password, add everybody else again, collect the feeds
+          and check every product.
+        </Alert>
+        <Alert tone="info" title="“Can't reach the app” usually means it's starting up">
+          That page keeps trying, so there's no need to refresh it. The app restarts when it is updated, and if it uses
+          more memory than the hosting plan allows, as happened on 17 November 2026. <strong>Admin → System status → Server memory</strong>{' '}
           should say something like “512 MB — the app's working memory is capped at 275 MB”. If it says the app hasn't been
           told its limit, report it.
         </Alert>
@@ -386,9 +441,9 @@ export function GuidePage() {
         </Alert>
         <Alert tone="info" title="A site that refuses us may be refusing where the app is, not what it does">
           Some retailers turn away anything that comes from a data centre, so a site can open perfectly well on your
-          computer and still refuse the app. Try <strong>Admin → Can we read each competitor?</strong> before deciding
-          that a competitor can't be read. If it says every one of them can't be reached, the problem is the app's own
-          connection.
+          computer and still refuse the app. Before deciding that a competitor can't be read, an Admin should try{' '}
+          <strong>Admin → Can we read each competitor?</strong> If it says none of them can be reached, the problem is the
+          app's own connection.
         </Alert>
         <p className="small muted">
           Guide last updated {GUIDE_UPDATED}.

@@ -1,7 +1,7 @@
 # Competitor Price Monitor — project brief
 
 **For:** Director of Ecommerce and anyone reviewing this work
-**Last updated:** 25 December 2026
+**Last updated:** 27 December 2026
 **Status:** Built and working on three competitors. A first full check on the live system is still to be done — see *Where it stands today*.
 
 ---
@@ -92,6 +92,10 @@ the same gap, opposite responses.
 It states the facts and stops there. It does not recommend what to do about a
 price, and it never changes one.
 
+**Everybody signs in as themselves.** The team can look at everything, download
+it and run checks. Only an Admin can change settings, delete anything, or add and
+remove people, and the app keeps a record of who did.
+
 ---
 
 ## What it's built from
@@ -143,10 +147,10 @@ the three have been proven.
 | **4–5 hours** | Machine time for a first complete check of three competitors, unattended, as measured on a test copy. Later ones are much shorter |
 | **0 hours** | Person-time per night, once it is running nightly |
 | **3** | Competitors watched, of 11 set up |
-| **Over 500** | Automated tests, all passing — the app checks its own behaviour on every change |
-| **32** | Database upgrades, applied by the app itself when it starts |
-| **~27,000** | Lines of code, written between August and December 2026 |
-| **10** | Screens, including a built-in user guide written for non-technical staff |
+| **Over 600** | Automated tests, all passing — the app checks its own behaviour on every change |
+| **33** | Database upgrades, applied by the app itself when it starts |
+| **~29,000** | Lines of code, written between August and December 2026 |
+| **11** | Screens, including a built-in user guide written for non-technical staff |
 
 ---
 

@@ -8,9 +8,11 @@ import {
   type RunItem,
   type ScrapeRun,
 } from '../api';
+import { whoStarted } from '../access';
 import { Alert, Card, EmptyState, TableSkeleton, useToast } from '../components/ui';
 import { ERROR_KIND_COPY } from '../errorKinds';
 import { AddTestProductCard } from '../components/AddTestProduct';
+import { useIsAdmin } from '../session';
 import { parseSkuList } from '../skuList';
 
 /** What a line of a check comes to. "Not tried": no page of theirs to try, or they were refusing us. */
@@ -25,6 +27,7 @@ const MODE_COPY: Record<string, string> = {
 
 export function RunsPage() {
   const toast = useToast();
+  const isAdmin = useIsAdmin();
   const [runs, setRuns] = useState<ScrapeRun[]>([]);
   const [activeRunId, setActiveRunId] = useState<number | null>(null);
   const [competitors, setCompetitors] = useState<Competitor[]>([]);
@@ -197,11 +200,17 @@ export function RunsPage() {
 
       <Card title="Start a check" subtitle={MODE_COPY[mode]}>
         <div className="filter-bar">
-          <div className="field">
+          <div className="field field--own-width">
             <label className="label" htmlFor="mode">
               What to do
             </label>
-            <select id="mode" className="select" value={mode} onChange={(event) => setMode(event.target.value)}>
+            <select
+              id="mode"
+              className="select"
+              value={mode}
+              onChange={(event) => setMode(event.target.value)}
+              style={{ width: 250 }}
+            >
               <option value="both">Find products and read prices</option>
               <option value="prices">Read prices only</option>
               <option value="discover">Find products only</option>
@@ -229,12 +238,12 @@ export function RunsPage() {
           </div>
           <div className="field">
             <label className="label" htmlFor="sku">
-              One product (SKU, barcode or reference)
+              One product
             </label>
             <input
               id="sku"
               className="input"
-              placeholder="Every product"
+              placeholder="SKU, barcode or reference"
               value={sku}
               onChange={(event) => {
                 setSku(event.target.value);
@@ -243,10 +252,10 @@ export function RunsPage() {
                   clearBulkSkus();
                 }
               }}
-              style={{ width: 190 }}
+              style={{ width: 200 }}
             />
           </div>
-          <div className="field">
+          <div className="field field--own-width">
             <label className="label" htmlFor="product-url">
               …or its address on our site
             </label>
@@ -265,7 +274,7 @@ export function RunsPage() {
               style={{ width: 260 }}
             />
           </div>
-          <div className="field">
+          <div className="field field--own-width">
             <label className="label" htmlFor="bulk-skus">
               …or upload a list
             </label>
@@ -340,7 +349,7 @@ export function RunsPage() {
         <p className="small muted" style={{ marginTop: 'var(--sp-4)' }}>
           Fill in one of the three boxes to check only those products, or leave them empty to work through everything we
           sell, up to the product limit. The products have to be in the app already, from a feed or added above, and only
-          competitors switched on in Admin are checked.
+          competitors that are switched on are checked.
         </p>
         <p className="small muted" style={{ marginBottom: 0 }}>
           Each competitor's list of product pages is read again once a week. For something they have added since, tick{' '}
@@ -361,7 +370,7 @@ export function RunsPage() {
       <Card
         title="Recent checks"
         actions={
-          runs.some((run) => run.status !== 'running') ? (
+          isAdmin && runs.some((run) => run.status !== 'running') ? (
             <button
               type="button"
               className="btn btn--sm"
@@ -375,7 +384,7 @@ export function RunsPage() {
         bodyless
       >
         {loading ? (
-          <TableSkeleton columns={6} />
+          <TableSkeleton columns={7} />
         ) : runs.length === 0 ? (
           <EmptyState mark="↻" title="No checks yet" />
         ) : (
@@ -389,8 +398,9 @@ export function RunsPage() {
                   <th className="num">{ITEM_STATUS.ok}</th>
                   <th className="num">{ITEM_STATUS.error}</th>
                   <th className="num">{ITEM_STATUS.skipped}</th>
+                  <th>Started by</th>
                   <th className="num">Started</th>
-                  <th />
+                  {isAdmin && <th />}
                 </tr>
               </thead>
               <tbody>
@@ -423,23 +433,26 @@ export function RunsPage() {
                       {run.error_count.toLocaleString('en-GB')}
                     </td>
                     <td className="num muted">{run.skipped_count.toLocaleString('en-GB')}</td>
+                    <StartedBy run={run} />
                     <td className="num xs muted nowrap">{relativeTime(run.started_at)}</td>
-                    <td className="num">
-                      {run.status !== 'running' && (
-                        <button
-                          type="button"
-                          className="btn btn--sm btn--ghost"
-                          disabled={deletingId === run.id}
-                          // The row itself opens the run, so stop the click here.
-                          onClick={(event) => {
-                            event.stopPropagation();
-                            void remove(run);
-                          }}
-                        >
-                          {deletingId === run.id ? 'Deleting…' : 'Delete'}
-                        </button>
-                      )}
-                    </td>
+                    {isAdmin && (
+                      <td className="num">
+                        {run.status !== 'running' && (
+                          <button
+                            type="button"
+                            className="btn btn--sm btn--ghost"
+                            disabled={deletingId === run.id}
+                            // The row itself opens the run, so stop the click here.
+                            onClick={(event) => {
+                              event.stopPropagation();
+                              void remove(run);
+                            }}
+                          >
+                            {deletingId === run.id ? 'Deleting…' : 'Delete'}
+                          </button>
+                        )}
+                      </td>
+                    )}
                   </tr>
                 ))}
               </tbody>
@@ -521,5 +534,15 @@ export function RunsPage() {
         </Card>
       )}
     </div>
+  );
+}
+
+function StartedBy({ run }: { run: ScrapeRun }) {
+  const { who, note } = whoStarted(run);
+  return (
+    <td className="small muted">
+      {who}
+      {note && <div className="cell-secondary xs">{note}</div>}
+    </td>
   );
 }

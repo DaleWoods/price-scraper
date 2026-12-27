@@ -13,7 +13,7 @@ const TYPE_COPY: Record<string, { label: string; badge: string; hint: string }> 
   price_drop: {
     label: 'Price drop',
     badge: 'badge--warn',
-    hint: 'A competitor lowered their price by more than the figure set in Admin. It may still be above ours.',
+    hint: 'A competitor lowered their price by more than the figure an Admin has set. It may still be above ours.',
   },
   listing_gone: {
     label: 'Out of stock or gone',
@@ -96,8 +96,8 @@ export function AlertsPage({ onQueueChange }: { onQueueChange: () => void }) {
       <p className="page__intro">
         Each check raises an alert when a competitor is <strong>cheaper than us</strong>, when one{' '}
         <strong>lowers their price</strong> sharply, and when one <strong>runs out of stock or takes the page down</strong>.
-        The first and last close by themselves once they stop being true. How big a gap or a drop has to be is set in Admin.
-        Marking one as seen only takes it off this list.
+        The first and last close by themselves once they stop being true. An Admin sets how big a gap or a drop has to be.
+        Marking one as seen takes it off this list for everybody.
       </p>
 
       {error && <Alert tone="danger" title="Could not load alerts">{error}</Alert>}

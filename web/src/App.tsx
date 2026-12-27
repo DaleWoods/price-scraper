@@ -1,7 +1,9 @@
 import { useCallback, useEffect, useState } from 'react';
-import { NavLink, Navigate, Route, Routes, useLocation } from 'react-router-dom';
-import { api, ApiError } from './api';
-import { Alert } from './components/ui';
+import { Link, NavLink, Navigate, Route, Routes, useLocation } from 'react-router-dom';
+import { tokenFrom, troubleFrom, WELCOME, type Trouble } from './access';
+import { api, onAccessChanged, type SessionInfo } from './api';
+import { EmptyState, useToast } from './components/ui';
+import { AccountPage } from './pages/AccountPage';
 import { AlertsPage } from './pages/AlertsPage';
 import { ComparisonPage } from './pages/ComparisonPage';
 import { ChangesPage } from './pages/ChangesPage';
@@ -12,6 +14,10 @@ import { ImportPage } from './pages/ImportPage';
 import { LoginPage } from './pages/LoginPage';
 import { CheckPage } from './pages/CheckPage';
 import { RunsPage } from './pages/RunsPage';
+import { SetUpPage } from './pages/SetUpPage';
+import { NoAppPasswordPage, TroublePage } from './pages/TroublePage';
+import { WelcomePage } from './pages/WelcomePage';
+import { SessionProvider, useIsAdmin, useSession } from './session';
 
 interface NavItem {
   to: string;
@@ -41,6 +47,8 @@ const MORE_ITEMS: NavItem[] = [
   { to: '/import', label: 'Import feed', icon: '📥' },
   { ...ADMIN, only: 'phone' },
   { to: '/guide', label: 'User guide', icon: '📖' },
+  // Beside "Sign out" at the top right, except on a phone.
+  { to: '/account', label: 'Your account', icon: '👤', only: 'phone' },
 ];
 
 const PAGE_META: Record<string, { eyebrow: string; title: string }> = {
@@ -52,6 +60,7 @@ const PAGE_META: Record<string, { eyebrow: string; title: string }> = {
   '/runs': { eyebrow: 'More', title: 'Check history' },
   '/import': { eyebrow: 'More', title: 'Import product feed' },
   '/admin': { eyebrow: 'Settings', title: 'Admin' },
+  '/account': { eyebrow: 'Settings', title: 'Your account' },
   '/guide': { eyebrow: 'Help', title: 'User guide' },
 };
 
@@ -73,27 +82,90 @@ function NavItemLink({ item, badge }: { item: NavItem; badge?: number }) {
   );
 }
 
+/** Decides what whoever has opened the app sees: the app, or the way into it. */
 export function App() {
   const location = useLocation();
-  const [session, setSession] = useState<{ authEnabled: boolean; authenticated: boolean } | null>(null);
-  const [openAlertCount, setOpenAlertCount] = useState(0);
-  const [fatalError, setFatalError] = useState<string | null>(null);
+  const toast = useToast();
+  const [session, setSession] = useState<SessionInfo | null>(null);
+  const [trouble, setTrouble] = useState<Trouble | null>(null);
+  const [usingAppPassword, setUsingAppPassword] = useState(false);
 
   const loadSession = useCallback(async () => {
     try {
       setSession(await api.session());
+      setTrouble(null);
     } catch (err) {
-      setFatalError(
-        err instanceof ApiError
-          ? err.message
-          : 'Could not reach the API. Is the server running and DATABASE_URL set?',
-      );
+      setTrouble(troubleFrom(err));
     }
   }, []);
 
   useEffect(() => {
     void loadSession();
   }, [loadSession]);
+
+  // Signed out, removed or no longer an Admin: find out, and show what they may see now.
+  useEffect(() => onAccessChanged(() => void loadSession()), [loadSession]);
+
+  // There is nothing to press on a page that says the app is down, so it asks again by itself.
+  useEffect(() => {
+    if (!trouble) return;
+    const timer = setTimeout(() => void loadSession(), trouble.kind === 'starting' ? 2_000 : 10_000);
+    return () => clearTimeout(timer);
+  }, [trouble, loadSession]);
+
+  if (!session) {
+    if (trouble) return <TroublePage trouble={trouble} />;
+    return (
+      <div className="page" style={{ alignItems: 'center', justifyContent: 'center' }}>
+        <div className="row muted">
+          <span className="spinner" /> Loading…
+        </div>
+      </div>
+    );
+  }
+
+  if (location.pathname === WELCOME) {
+    return <WelcomePage token={tokenFrom(location.hash)} signedInAs={session.person} onSignedIn={loadSession} />;
+  }
+
+  switch (session.state) {
+    case 'no_app_password':
+      return <NoAppPasswordPage />;
+    case 'set_up':
+      return (
+        <SetUpPage
+          isFirst
+          onSignedIn={async () => {
+            await loadSession();
+            toast("You're in. Add everybody else in Admin, under People.", 'ok');
+          }}
+        />
+      );
+    case 'signed_out':
+      return usingAppPassword && session.appPasswordWorks ? (
+        <SetUpPage isFirst={false} onSignedIn={loadSession} onCancel={() => setUsingAppPassword(false)} />
+      ) : (
+        <LoginPage
+          onSignedIn={loadSession}
+          onUseAppPassword={session.appPasswordWorks ? () => setUsingAppPassword(true) : undefined}
+        />
+      );
+    default:
+      return (
+        <SessionProvider value={session}>
+          <Frame onSignedOut={loadSession} />
+        </SessionProvider>
+      );
+  }
+}
+
+/** The app itself: the menu, the bar along the top, and the page that is open. */
+function Frame({ onSignedOut }: { onSignedOut: () => Promise<void> }) {
+  const location = useLocation();
+  const toast = useToast();
+  const { person } = useSession();
+  const isAdmin = useIsAdmin();
+  const [openAlertCount, setOpenAlertCount] = useState(0);
 
   const refreshOpenAlertCount = useCallback(async () => {
     try {
@@ -105,32 +177,21 @@ export function App() {
   }, []);
 
   useEffect(() => {
-    if (session?.authenticated) void refreshOpenAlertCount();
-  }, [session?.authenticated, location.pathname, refreshOpenAlertCount]);
+    void refreshOpenAlertCount();
+  }, [location.pathname, refreshOpenAlertCount]);
 
-  if (fatalError) {
-    return (
-      <div className="page" style={{ maxWidth: 680, margin: '10vh auto' }}>
-        <Alert tone="danger" title="Cannot reach the API">
-          {fatalError}
-        </Alert>
-      </div>
-    );
-  }
+  const signOut = async () => {
+    try {
+      await api.logout();
+      await onSignedOut();
+    } catch {
+      toast('You could not be signed out just now. Try again in a moment.', 'error');
+    }
+  };
 
-  if (!session) {
-    return (
-      <div className="page" style={{ alignItems: 'center', justifyContent: 'center' }}>
-        <div className="row muted">
-          <span className="spinner" /> Loading…
-        </div>
-      </div>
-    );
-  }
-
-  if (session.authEnabled && !session.authenticated) {
-    return <LoginPage onAuthenticated={() => void loadSession()} />;
-  }
+  /** Only what this person can use: Admin is left out of everybody else's menu. */
+  const shown = (items: NavItem[]) =>
+    items.filter((item) => (item.to !== ADMIN.to || isAdmin) && (item.to !== '/account' || person));
 
   const meta = PAGE_META[location.pathname] ?? { eyebrow: 'Monitor', title: 'Competitor Price Monitor' };
 
@@ -148,7 +209,7 @@ export function App() {
         </div>
 
         <nav className="sidebar__main">
-          {NAV_ITEMS.map((item) => (
+          {shown(NAV_ITEMS).map((item) => (
             <NavItemLink key={item.to} item={item} />
           ))}
         </nav>
@@ -164,7 +225,7 @@ export function App() {
         >
           <summary className="sidebar__section">More</summary>
           <nav>
-            {MORE_ITEMS.map((item) => (
+            {shown(MORE_ITEMS).map((item) => (
               <NavItemLink
                 key={item.to}
                 item={item}
@@ -186,17 +247,15 @@ export function App() {
             <h1 style={{ fontSize: 'var(--text-xl)' }}>{meta.title}</h1>
           </div>
           <div className="topbar__actions">
-            {session.authEnabled && (
-              <button
-                type="button"
-                className="btn btn--ghost btn--sm"
-                onClick={async () => {
-                  await api.logout();
-                  void loadSession();
-                }}
-              >
-                Sign out
-              </button>
+            {person && (
+              <>
+                <Link to="/account" className="topbar__who" title={`${person.name}: your account and password`}>
+                  {person.name}
+                </Link>
+                <button type="button" className="btn btn--ghost btn--sm" onClick={() => void signOut()}>
+                  Sign out
+                </button>
+              </>
             )}
           </div>
         </header>
@@ -214,11 +273,23 @@ export function App() {
           <Route path="/import" element={<ImportPage />} />
           {/* Competitors used to be its own page; it now lives on Admin. */}
           <Route path="/competitors" element={<Navigate to="/admin" replace />} />
-          <Route path="/admin" element={<AdminPage />} />
+          <Route path="/admin" element={isAdmin ? <AdminPage /> : <AdminsOnly />} />
+          <Route path="/account" element={<AccountPage />} />
           <Route path="/guide" element={<GuidePage />} />
           <Route path="*" element={<Navigate to="/check" replace />} />
         </Routes>
       </div>
+    </div>
+  );
+}
+
+function AdminsOnly() {
+  return (
+    <div className="page">
+      <EmptyState
+        title="This page is for Admins"
+        body="It has the settings, and the list of who can use the app. Ask an Admin if you need something changed."
+      />
     </div>
   );
 }

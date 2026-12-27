@@ -16,10 +16,12 @@ import {
 } from '../api';
 import { CompetitorLabel, CompetitorLogo } from '../components/CompetitorLogo';
 import { LeadTime, PriceTable, signedPct, StandingTiles } from '../components/prices';
+import { NoCompetitorsOn } from '../components/ProductDrawer';
 import { ProductImage } from '../components/ProductImage';
 import { RunProgressPanel } from '../components/RunProgress';
 import { Alert, Card, EmptyState, PriceAge, useToast } from '../components/ui';
 import { against, byGap, countStandings, lineFromLookup, offerFromLookup, type OurOffer, type TheirOffer } from '../priceLine';
+import { useIsAdmin } from '../session';
 import { parseSkuList } from '../skuList';
 
 /**
@@ -503,6 +505,7 @@ function FeedProgress({ job }: { job: FeedJob }) {
 }
 
 function FeedsCard() {
+  const isAdmin = useIsAdmin();
   const toast = useToast();
   const [collecting, setCollecting] = useState(false);
   const [report, setReport] = useState<FeedIngestReport | null>(null);
@@ -621,8 +624,8 @@ function FeedsCard() {
       )}
       {!report && !error && (
         <p className="small muted" style={{ margin: 'var(--sp-3) 0 0' }}>
-          Once the nightly job is switched on (Admin → Nightly job says how), this happens every night on its own,
-          followed by a check of every product. Until then, use the buttons.
+          Once the nightly job is switched on{isAdmin && ' (Admin → Nightly job says how)'}, this happens every night on
+          its own, followed by a check of every product. Until then, use the buttons.
         </p>
       )}
     </Card>
@@ -664,6 +667,7 @@ function RecentCard({
                       <div className="cell-primary">{row.fileName ?? `List #${row.id}`}</div>
                       <div className="cell-secondary xs">
                         List of {row.total.toLocaleString('en-GB')} · {relativeTime(row.createdAt)}
+                        {row.startedBy && ` · ${row.startedBy}`}
                       </div>
                     </div>
                   </div>
@@ -1025,7 +1029,7 @@ function ResultCard({ result, onRecheck }: { result: LookupResult; onRecheck: ()
           )}
         </div>
         {result.competitors.length === 0 && (
-          <EmptyState title="No competitors switched on" body="Turn some on in Admin → Competitors." />
+          <NoCompetitorsOn />
         )}
       </div>
     </Card>

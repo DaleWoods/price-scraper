@@ -60,7 +60,7 @@ export function ImportPage() {
 
       <Card title="Upload a Google feed" subtitle="Our products and prices, one feed per site">
         <div className="filter-bar" style={{ marginBottom: 'var(--sp-4)' }}>
-          <div className="field">
+          <div className="field field--own-width">
             <label className="label" htmlFor="feed-fascia">
               Which site is this feed for?
             </label>
@@ -69,6 +69,7 @@ export function ImportPage() {
               className="select"
               value={fasciaCode}
               onChange={(event) => setFasciaCode(event.target.value)}
+              style={{ width: 420, maxWidth: '100%' }}
             >
               {!fascias?.length && <option value="">{fascias ? 'No sites' : 'Loading…'}</option>}
               {(fascias ?? []).map((fascia) => (

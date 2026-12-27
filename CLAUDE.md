@@ -944,3 +944,85 @@ for problems that have actually happened, with the real numbers.
   the top bar; check a new page can be reached there too. The bar on a phone has
   room for three items and More: Admin moves under More there (`only` in
   App.tsx), and a fourth item wraps it onto two lines.
+- **Who may do what is one list, `middleware/permissions.ts`, and it lists what
+  is allowed.** A route that changes something and is not on it is for Admins
+  only. `permissions.test.ts` reads every route from `ROUTERS` in app.ts and
+  asks each one as an Admin, as anybody else and as nobody, so a new one that
+  is opened to everybody has to be added there on purpose. A new router goes in
+  `ROUTERS`, never straight onto the app, or it is outside both checks. The
+  owner's rule (27 December 2026): the team may do "everything except Admin";
+  settings and deleting stay with Admins. Hiding a button (`useIsAdmin`) only
+  tidies the screen. Say "an Admin deletes it", not "you delete it", on any page
+  the team can open.
+- **`APP_PASSWORD` is not a way to sign in.** It makes the first Admin, once. The
+  whole team used to share it, so the one that was used never works again
+  (`app_password_used` holds its hash); changed in the hosting settings, it
+  works once more, for an Admin who is locked out. On a server with none set and
+  no Admin nobody can get in, and the page says which setting is missing. On a
+  developer's machine that means nobody has to sign in, until there is an
+  account.
+- **The app sends no email, and no Admin ever knows a password.** An Admin
+  passes on a one-time link. Its secret comes after a `#`, which a browser sends
+  to nobody: it is in no log, and a mail system that opens every link to check it
+  does not use it up. Only hashes of links and sessions are stored.
+- **Sessions are rows, not signed cookies**, and are looked up on every request,
+  so removing somebody or taking Admin away from them works from the next thing
+  they press.
+- **Checking a password is slow on purpose**: about 130 ms of a processor and
+  16 MB. Held to the free plan's limits (27 December 2026) that is 1.4 seconds to
+  sign in and 2.9 to make the first account. They are done one at a time, or
+  somebody sending hundreds at once would take the app down: with ten signing in
+  together the last waited 13 seconds, and a health check meanwhile was answered
+  in 50 ms. `signInLimit.ts` counts wrong ones by email address and place together:
+  behind Render's servers everybody can look like one visitor, and counting by
+  place alone would let one person's mistakes lock out the team.
+- **The app stays up without its database, and says so.** It listens first, then
+  waits for a database for as long as that takes (`db/availability.ts`), then
+  migrates. `/api/health` answers 200 with `degraded` when there is none, on
+  purpose: Render restarts an app whose health check fails and shows its own
+  error page instead of ours, which is the one with the steps on it. It gives the
+  database three seconds: Render counts five as a failure, and restarts the app
+  after a minute of them (render.com/docs/health-checks, read 27 December 2026). A
+  migration that fails still stops the app, so that Render keeps the version
+  before it. What the last restart cut off is tidied up before anybody is let in,
+  or a check started in that second is marked as stopped while it is running.
+- **Work in the background waits for its database; a page does not.** Everything
+  asked of it inside `waitingForDatabase` (`db/pool.ts`) is asked again once it
+  answers, so a check, a list, a feed being collected or the nightly job carries on
+  from where it was. Without it, a check that lost its database could not even be
+  recorded as having failed, and said "running" for ever, because nothing restarts
+  the app any more. Start new background work inside it. A transaction is not
+  repeated by itself: use `askingAgain` round the whole of what fills it, as the
+  feed import does. `databaseCutOff.test.ts` cuts a real check off part-way.
+- **A connection that is lent out has to be listened to.** The pool stops
+  listening once it hands one over, and losing it with nobody listening stops the
+  whole app. `withTransaction` listens; do not take a client from the pool
+  anywhere else.
+- **"The database cannot be reached" is decided in `db/pool.ts`**
+  (`DatabaseUnreachableError`), never from an error code further up: a competitor
+  or the feed server refusing a connection gives the same code.
+- **Everything under `/api` is `Cache-Control: private, no-cache`.** Render's
+  servers can keep a copy of a file by its name, so an Excel download could have
+  been given to somebody who was not signed in. Do not set a longer one on a route.
+- **A request that cannot be read is answered and not logged.** The error carries
+  what was sent, and that can be a password.
+- **What a stranger may send is kept to 10 kB, and nothing is read before it is
+  known who is asking.** Thirty-five sign-ins of 1.9 MB each stopped the app at the
+  free plan's memory (27 December 2026). `express.json` therefore comes after the
+  sign-in check for everything but `/api/auth`.
+- **A link is stored only if it is a web address** (`lib/webAddress.ts`), and the
+  page runs no script but our own (`script-src 'self'` in app.ts). One beginning
+  "javascript:", on a product somebody added by hand, would have run as whichever
+  Admin pressed it. A script written into index.html will not run either.
+- **Starting up asks only switched-on competitors for a logo.** On an empty
+  database it used to ask all eleven, eight of which the owner has switched off.
+- **A test that needs there to be nobody uses `useEmptyDatabase`**
+  (test/helpers/emptyDatabase.ts), called before anything that asks the database
+  is imported. It has every table in a schema of its own, so no developer's
+  account is deleted, and it proves the app sets itself up from nothing.
+- **`render.yaml` can spend money.** Where the live app is linked to it (not known
+  from here), Render applies a change to it by itself, and what the file says wins
+  over what was chosen in the dashboard. It asked for a paid plan until 27
+  December 2026, while the owner was on the free one. It now says `free`: change
+  it in the same step as an agreed move to a paid plan, or the next change to the
+  file would put the app back.

@@ -2,7 +2,9 @@ import { Router } from 'express';
 import multer from 'multer';
 import { query } from '../db/pool.js';
 import { importFeed } from '../import/feedImport.js';
+import { webAddress } from '../lib/webAddress.js';
 import { looksLikeGtin } from '../matching/identifiers.js';
+import { record } from '../services/activity.js';
 import { getProductCoverage, getProductHistory } from '../services/comparison.js';
 
 export const productsRouter: Router = Router();
@@ -96,6 +98,12 @@ productsRouter.post('/', async (req, res) => {
       return;
     }
 
+    const ourProductUrl = webAddress(body.ourProductUrl);
+    if (text(body.ourProductUrl) && !ourProductUrl) {
+      res.status(400).json({ error: 'The address on our site has to start with https://. Copy it from your browser.' });
+      return;
+    }
+
     const price = body.price === '' || body.price == null ? null : Number(body.price);
     if (price != null && (!Number.isFinite(price) || price < 0)) {
       res.status(400).json({ error: 'Price must be a positive number, or left empty.' });
@@ -151,7 +159,7 @@ productsRouter.post('/', async (req, res) => {
         productName,
         eanMpn ?? reference,
         text(body.category) || null,
-        text(body.ourProductUrl) || null,
+        ourProductUrl,
         JSON.stringify(
           text(body.referenceNumber) ? { reference_number: text(body.referenceNumber) } : {},
         ),
@@ -169,6 +177,7 @@ productsRouter.post('/', async (req, res) => {
       );
     }
 
+    await record(req, `Added ${internalSku} by hand: ${productName}`);
     res.status(201).json({ productId, internalSku });
   } catch (err) {
     res.status(400).json({ error: (err as Error).message });
@@ -191,19 +200,20 @@ productsRouter.delete('/:id', async (req, res) => {
       return;
     }
 
-    const { rows } = await query<{ internal_sku: string; observations: number }>(
+    const { rows } = await query<{ internal_sku: string; product_name: string; observations: number }>(
       `WITH counted AS (
          SELECT count(*)::int AS observations FROM price_observations WHERE product_id = $1
        ), gone AS (
-         DELETE FROM products WHERE id = $1 RETURNING internal_sku
+         DELETE FROM products WHERE id = $1 RETURNING internal_sku, product_name
        )
-       SELECT gone.internal_sku, counted.observations FROM gone, counted`,
+       SELECT gone.internal_sku, gone.product_name, counted.observations FROM gone, counted`,
       [id],
     );
     if (!rows[0]) {
       res.status(404).json({ error: 'Product not found' });
       return;
     }
+    await record(req, `Deleted ${rows[0].internal_sku}: ${rows[0].product_name}`);
     res.json({ deleted: rows[0].internal_sku, observationsRemoved: rows[0].observations });
   } catch (err) {
     res.status(400).json({ error: (err as Error).message });
@@ -216,9 +226,10 @@ productsRouter.delete('/:id', async (req, res) => {
  * The "start from scratch" button. Competitors, their logos and the cached
  * sitemap URLs are all kept: none of those came from a feed.
  */
-productsRouter.delete('/', async (_req, res) => {
+productsRouter.delete('/', async (req, res) => {
   try {
     const { rows } = await query<{ id: number }>('DELETE FROM products RETURNING id');
+    await record(req, `Deleted every product (${rows.length.toLocaleString('en-GB')})`);
     res.json({ deleted: rows.length });
   } catch (err) {
     res.status(400).json({ error: (err as Error).message });
@@ -243,7 +254,9 @@ productsRouter.post('/import-feed', upload.single('file'), async (req, res) => {
       res.status(400).json({ error: 'Which fascia is this feed for? Pass ?fascia=<code>.' });
       return;
     }
-    res.json(await importFeed(req.file.buffer, req.file.originalname, fascia));
+    const imported = await importFeed(req.file.buffer, req.file.originalname, fascia);
+    await record(req, `Loaded a feed for ${imported.fascia.name}: ${req.file.originalname}`);
+    res.json(imported);
   } catch (err) {
     res.status(400).json({ error: (err as Error).message });
   }

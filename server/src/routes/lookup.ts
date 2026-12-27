@@ -1,5 +1,6 @@
 import { Router } from 'express';
 import multer from 'multer';
+import { nameOf } from '../services/activity.js';
 import { getLookup, LookupError, recentLookups, startLookup } from '../services/lookup.js';
 import { getBatch, recentBatches, startBatch } from '../services/lookupBatch.js';
 import { valuesFromFile } from '../services/listFile.js';
@@ -32,7 +33,7 @@ lookupRouter.post('/', async (req, res, next) => {
   try {
     const input = typeof req.body?.query === 'string' ? req.body.query : '';
     const fascia = typeof req.body?.fascia === 'string' ? req.body.fascia : null;
-    res.status(202).json(await startLookup(input, fascia));
+    res.status(202).json(await startLookup(input, fascia, nameOf(req)));
   } catch (err) {
     if (err instanceof LookupError) {
       res.status(404).json({ error: err.message });
@@ -49,7 +50,7 @@ lookupRouter.post('/batch', async (req, res, next) => {
       ? req.body.values.filter((value: unknown): value is string => typeof value === 'string')
       : [];
     const fileName = typeof req.body?.fileName === 'string' ? req.body.fileName.slice(0, 200) : null;
-    res.status(202).json(await startBatch(values, fileName));
+    res.status(202).json(await startBatch(values, fileName, nameOf(req)));
   } catch (err) {
     if (err instanceof LookupError) {
       res.status(400).json({ error: err.message });

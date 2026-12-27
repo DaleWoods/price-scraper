@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import { api, ApiError, type Fascia } from '../api';
+import { useIsAdmin } from '../session';
 import { Alert, Card, useToast } from './ui';
 
 /**
@@ -14,6 +15,7 @@ import { Alert, Card, useToast } from './ui';
  */
 export function AddTestProductCard({ onAdded }: { onAdded: () => void | Promise<void> }) {
   const toast = useToast();
+  const isAdmin = useIsAdmin();
   const [fascias, setFascias] = useState<Fascia[]>([]);
   const [busy, setBusy] = useState(false);
   const [scanAfter, setScanAfter] = useState(true);
@@ -157,7 +159,9 @@ export function AddTestProductCard({ onAdded }: { onAdded: () => void | Promise<
       </div>
 
       <p className="small muted" style={{ marginTop: 'var(--sp-3)', marginBottom: 0 }}>
-        It stays until you delete it: open it on All products, and the button is at the bottom.
+        {isAdmin
+          ? 'It stays until you delete it: open it on All products, and the button is at the bottom.'
+          : 'It stays until an Admin deletes it.'}
       </p>
     </Card>
   );

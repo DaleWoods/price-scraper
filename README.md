@@ -109,8 +109,9 @@ Ordered by how much it matters.
    publish licensed product feeds through affiliate networks, which would
    replace scraping them entirely. See
    [`docs/competitor-data-sources-brief.md`](docs/competitor-data-sources-brief.md).
-5. **SAP Commerce integration, SSO and role-based access.** The app uses one
-   shared password.
+5. **SAP Commerce integration, and signing in with a company Microsoft
+   account.** Everybody has an account in the app itself, as an Admin or not
+   (see [Accounts](#accounts)). A company sign-in needs IT to register the app.
 
 ---
 
@@ -126,7 +127,7 @@ one npm workspace repo, deployed as a single Docker image.
 ├── competitors/                    # One JSON file per competitor — config, not code
 │   ├── ernest-jones.json           #   five are verified against the live sites;
 │   └── … 10 more                   #   each file's _notes says what was found
-├── migrations/                     # Plain SQL, applied in order on boot (001…032)
+├── migrations/                     # Plain SQL, applied in order on boot (001…033)
 ├── docs/
 │   ├── competitor-verification.md  #   Per-competitor evidence record and procedure
 │   ├── competitor-data-sources-brief.md
@@ -186,7 +187,10 @@ one npm workspace repo, deployed as a single Docker image.
 | `fascia_price_history` | Our own price changes per site, written by a trigger on `fascia_prices`. Without it the report could say "they moved" but never "we did". |
 | `scheduled_jobs` | When each scheduled job last ran, and how it went. Outlives the process, so a restart neither repeats nor skips a night. |
 | `feed_imports` | One row per feed import, for the audit trail. `source_signature` identifies the remote file, so the same one is never imported twice. |
-| `users` | Created for later role separation; currently one shared password. |
+| `users` | Who can use the app: an `admin` or a `member`. Holds hashes of their password and of a one-time link, never either itself. |
+| `user_sessions` | Who is signed in, a row for each browser. Kept here rather than in a signed cookie, so removing somebody signs them out at once. |
+| `app_password_used` | A hash of the `APP_PASSWORD` that made the last Admin, so that a changed one can be told from it. |
+| `activity` | Who deleted or changed what, loaded a feed or started a full check, with their name as it was then. Admin shows the last 50 as "Who did what". |
 | `schema_migrations` | Applied migration filenames. |
 
 ---
@@ -441,7 +445,7 @@ Render: **New → Blueprint**, point it at this repository.
 | Runtime | **Docker** |
 | Dockerfile path | `./Dockerfile` |
 | Health check path | `/api/health` |
-| Instance type | **Starter or larger** — Chromium exceeds the free plan's memory |
+| Instance type | **Free** works, slowly, and only while somebody has it open. The cheapest paid one has the same memory, five times the processor, and does not sleep |
 
 There is no build or start command to set: the Dockerfile defines both. It
 starts the app through `server/start.sh`, which starts Node directly (not
@@ -460,8 +464,10 @@ memory** shows the result on the running app.
 >
 > Render suspends every free app in an account once their 750 hours for the
 > month are used up, until the 1st, and says it may suspend one that sends a
-> lot of traffic, which a full read does. Do not keep the database on Render's
-> free plan either: it is deleted 44 days after it is made.
+> lot of traffic, which a full read does. A database on Render's free plan stops
+> working 30 days after it is made and is deleted 14 days later, with every
+> price, setting and account in it. The app stays up without one, says what is
+> wrong and how to put it right, and sets a new empty one up by itself.
 
 > **Keep the image tag and the Playwright version in step.** The tag in the
 > Dockerfile must match the `playwright` version resolved in
@@ -475,20 +481,21 @@ The first Docker build is slow; later builds reuse cached layers.
 | Variable | Value |
 | --- | --- |
 | `DATABASE_URL` | Your external Postgres connection string |
-| `APP_PASSWORD` | A shared password — set this for any internet-facing deploy |
-| `SESSION_SECRET` | `openssl rand -base64 32` (the blueprint generates one) |
+| `APP_PASSWORD` | A long password of your choice. It makes the first Admin account, once — see [Accounts](#accounts) |
 | `NODE_ENV` | `production` |
 | `SCRAPER_USER_AGENT` | **Include a real contact address** — see below |
 
 The blueprint marks `DATABASE_URL` and `APP_PASSWORD` as `sync: false`, so set
-them by hand. The server refuses to start without `DATABASE_URL`.
+them by hand. Without `DATABASE_URL` the app starts and says it has not been
+given one. `SESSION_SECRET`, from earlier versions, is no longer used.
 
 `PORT` is injected by Render — don't set it. Do **not** set
 `PLAYWRIGHT_BROWSERS_PATH`: the Docker image already points it at the right
 place. Full list in `.env.example`.
 
-> If `APP_PASSWORD` is unset the app runs with **no login gate** and warns
-> loudly in the logs on boot.
+> With `APP_PASSWORD` unset and nobody added yet, a server lets **nobody** in and
+> says which setting is missing. On a developer's machine (`NODE_ENV` not
+> `production`) it means nobody has to sign in, until there is an account.
 
 > `SCRAPER_USER_AGENT` defaults to a placeholder contact address
 > (`trading@example.com`). That is useless to a retailer wanting to reach us and
@@ -510,9 +517,34 @@ apply in filename order, each in its own transaction.
 
 ### 5. After deploying
 
-Hit `/api/health` — it reports database connectivity and whether auth is on.
-Then run **Admin → Can we read each competitor?**, which is the first thing
-worth knowing about a fresh deploy.
+1. Open the app **straight away** and make your own account with the app
+   password. Until somebody does, anybody who knows it could be the first.
+2. Add everybody else in **Admin → People**.
+3. Run **Admin → Can we read each competitor?**, which is the first thing worth
+   knowing about a fresh deploy.
+
+`/api/health` answers 503 while the app is starting, then 200 with `ok`, or with
+`degraded` when the database cannot be reached. It is deliberately still a 200
+then: Render restarts an app whose health check fails and shows its own error
+page in place of the one that says what to do.
+
+### Accounts
+
+Everybody signs in with their own email address and a password only they know.
+
+- An **Admin** can do everything. Everybody else can do everything except change
+  settings, delete, and manage people. `server/src/middleware/permissions.ts` is
+  the whole list. It names what is allowed, so a new route that changes something
+  is for Admins only until it is added there.
+- **The app sends no email.** Adding somebody gives the Admin a one-time link to
+  pass on, which works once and for seven days. **New link** beside their name
+  makes another, for somebody who has forgotten their password.
+- **`APP_PASSWORD` is not a way to sign in.** It makes the first Admin and then
+  does nothing. If every Admin is locked out, change it: it works once more, and
+  the sign-in page says so. The one used before never works again, because it may
+  be the password the whole team used to share.
+- Accounts are in the database, so a new empty database starts again with the
+  first one.
 
 ---
 
@@ -642,7 +674,8 @@ see [`docs/competitor-data-sources-brief.md`](docs/competitor-data-sources-brief
 - [ ] Fill in each verified competitor's `brands` list.
 - [ ] Review each retailer's terms of use and confirm sign-off covers this
       deployment.
-- [ ] Set `APP_PASSWORD` and `SESSION_SECRET`.
+- [ ] Set `APP_PASSWORD`, make your own account with it straight away, and make a
+      second person an Admin.
 - [ ] Put a **real contact address** in `SCRAPER_USER_AGENT`.
 - [ ] Enable competitors in small batches, checking hosting compute usage
       between each.
@@ -656,8 +689,15 @@ see [`docs/competitor-data-sources-brief.md`](docs/competitor-data-sources-brief
 
 | Method | Path | Purpose |
 | --- | --- | --- |
-| `GET` | `/api/health` | Database connectivity and auth state |
-| `POST` | `/api/auth/login` \| `/logout`, `GET /session` | Shared-password session |
+| `GET` | `/api/health` | Whether the app is up, and whether it can reach its database |
+| `GET` | `/api/auth/session` | Who is signed in, or what is needed before anybody can be |
+| `POST` | `/api/auth/login` \| `/logout` \| `/password` | Sign in, sign out, change your own password |
+| `POST` | `/api/auth/set-up` | Make the first Admin, or let a locked-out one in, with the app password |
+| `POST` | `/api/auth/link` \| `/link/accept` | Whose one-time link this is; choose a password with it |
+| `GET` \| `POST` | `/api/people` | Everybody who can use the app; add somebody (Admins) |
+| `PATCH` \| `DELETE` | `/api/people/:id` | Make somebody an Admin or not; remove them (Admins) |
+| `POST` | `/api/people/:id/link` | A new one-time link (Admins) |
+| `GET` | `/api/people/activity` | The last 50 things deleted, changed or loaded, and full checks started, by whom (Admins) |
 | `POST` | `/api/products/import-feed` | Upload a Google feed for one fascia (`?fascia=<code>`) |
 | `GET` | `/api/products` \| `/:id` \| `/facets` | Catalogue browse and filter facets |
 | `GET` | `/api/products/:id/history` | Observation history for one product |

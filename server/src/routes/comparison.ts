@@ -1,6 +1,7 @@
 import { Router } from 'express';
 import { query } from '../db/pool.js';
 import { forgetLookedFor } from '../scraping/lookedFor.js';
+import { record } from '../services/activity.js';
 import { downloadComparison, getComparison, STANDINGS, type ComparisonFilters } from '../services/comparison.js';
 import { resolveAlertsForPair, resolveAlertsForProduct, resolveAllOpenAlerts } from '../services/alerts.js';
 import { linesFromComparison, sendPriceReport, STANDING_WORDS } from '../services/priceReport.js';
@@ -40,6 +41,12 @@ comparisonRouter.delete('/product/:productId/competitor/:competitorId', async (r
     await resolveAlertsForPair(productId, competitorId);
     // With its match gone, only looking again can say whether they sell it.
     await forgetLookedFor(productId, competitorId);
+    const { rows: named } = await query<{ sku: string; competitor: string }>(
+      `SELECT p.internal_sku AS sku, c.display_name AS competitor
+         FROM products p, competitors c WHERE p.id = $1 AND c.id = $2`,
+      [productId, competitorId],
+    );
+    if (named[0]) await record(req, `Removed ${named[0].competitor}'s price for ${named[0].sku}`);
 
     res.json({
       observationsRemoved: observations.rowCount ?? 0,
@@ -73,7 +80,11 @@ comparisonRouter.delete('/product/:productId', async (req, res) => {
       [productId],
     );
     await resolveAlertsForProduct(productId);
-    await query(`UPDATE products SET looked_for = '{}' WHERE id = $1`, [productId]);
+    const { rows: named } = await query<{ sku: string }>(
+      `UPDATE products SET looked_for = '{}' WHERE id = $1 RETURNING internal_sku AS sku`,
+      [productId],
+    );
+    if (named[0]) await record(req, `Removed every competitor price for ${named[0].sku}`);
 
     res.json({
       observationsRemoved: observations.rowCount ?? 0,
@@ -94,12 +105,13 @@ comparisonRouter.delete('/product/:productId', async (req, res) => {
  * queue. And the sitemap URL cache, because rebuilding it means re-fetching
  * every competitor's sitemap for no benefit.
  */
-comparisonRouter.delete('/observations', async (_req, res) => {
+comparisonRouter.delete('/observations', async (req, res) => {
   try {
     const observations = await query('DELETE FROM price_observations');
     const matches = await query(`DELETE FROM product_matches WHERE status <> 'rejected'`);
     const alertsResolved = await resolveAllOpenAlerts();
     await query(`UPDATE products SET looked_for = '{}' WHERE looked_for <> '{}'`);
+    await record(req, 'Removed every competitor price for every product');
     res.json({
       observationsRemoved: observations.rowCount ?? 0,
       matchesRemoved: matches.rowCount ?? 0,

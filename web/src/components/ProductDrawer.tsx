@@ -11,6 +11,7 @@ import {
   type ProductHistoryEntry,
 } from '../api';
 import type { PriceLine } from '../priceLine';
+import { useIsAdmin } from '../session';
 import { CompetitorLabel } from './CompetitorLogo';
 import { PriceHistoryChart } from './PriceHistoryChart';
 import { OurPrice, TheirPrice, WhereWeStand } from './prices';
@@ -36,6 +37,17 @@ export function useCheckNow() {
   return { checking, checkNow };
 }
 
+/** Shown wherever there would be competitors, when none of them is switched on. */
+export function NoCompetitorsOn() {
+  const isAdmin = useIsAdmin();
+  return (
+    <EmptyState
+      title="No competitors switched on"
+      body={isAdmin ? 'Turn some on in Admin → Competitors.' : 'An Admin can switch some on.'}
+    />
+  );
+}
+
 /** Everything about one product, opened beside the table it was clicked in. */
 export function ProductDrawer({
   row,
@@ -53,6 +65,7 @@ export function ProductDrawer({
   onChanged: () => Promise<void>;
 }) {
   const toast = useToast();
+  const isAdmin = useIsAdmin();
   const [removing, setRemoving] = useState<number | null>(null);
   const [history, setHistory] = useState<ProductHistoryEntry[]>([]);
   const [coverage, setCoverage] = useState<CoverageEntry[] | null>(null);
@@ -180,7 +193,7 @@ export function ProductDrawer({
                 <span className="spinner" /> Loading…
               </div>
             ) : coverage.length === 0 ? (
-              <EmptyState title="No competitors switched on" body="Turn some on in Admin → Competitors." />
+              <NoCompetitorsOn />
             ) : (
               <ul className="answers">
                 {coverage.map((entry) => (
@@ -199,7 +212,7 @@ export function ProductDrawer({
                     </div>
                     <TheirPrice offer={offerAt(entry)} ours={line.ours} />
                     <div className="answers__actions">
-                      {entry.status === 'priced' && (
+                      {isAdmin && entry.status === 'priced' && (
                         <button
                           type="button"
                           className="btn btn--sm btn--ghost"
@@ -287,9 +300,11 @@ export function ProductDrawer({
               <span className="grow">
                 Not in any of our feeds: it was added by hand or looked up, so no feed will ever take it off.
               </span>
-              <button type="button" className="btn btn--sm" onClick={() => void deleteProduct()}>
-                Delete this product
-              </button>
+              {isAdmin && (
+                <button type="button" className="btn btn--sm" onClick={() => void deleteProduct()}>
+                  Delete this product
+                </button>
+              )}
             </div>
           )}
         </div>
