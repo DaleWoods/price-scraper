@@ -300,18 +300,18 @@ export function GuidePage() {
         <Term label="Adding somebody">
           Go to <strong>Admin → People</strong>, type their name and email address, and press <strong>Add person</strong>.
           The app gives you a link to send them, because it doesn't send emails itself. They choose their own password
-          with it and they're in. The link works once, for 7 days. <strong>New link</strong> makes another, and the one
-          before it stops working.
+          with it and they're in. The link works once, for 7 days. <strong>New link</strong> beside their name makes
+          another, and the one before it stops working.
         </Term>
         <Term label="When somebody leaves">
           Press <strong>Remove</strong> beside their name. They're signed out straight away and can't sign in again. What
           they did stays under their name in Check history and Who did what.
         </Term>
         <Term label="If no Admin can get in">
-          Whoever looks after the hosting can change <span className="mono">APP_PASSWORD</span>, on the app's Environment
-          page in Render. The sign-in page then shows <strong>I'm an Admin and I'm locked out</strong>. The app password
-          isn't a way for everybody to sign in any more: it makes the first account, and after that it works once each
-          time it's changed.
+          Press <strong>I'm an Admin and I'm locked out</strong> on the sign-in page and follow the steps. They need
+          somebody who can change <span className="mono">APP_PASSWORD</span> on the app's Environment page in Render. The
+          app password isn't a way for everybody to sign in any more: it makes the first account, and after that it works
+          once each time it's changed.
         </Term>
       </Section>
 
@@ -420,12 +420,14 @@ export function GuidePage() {
           everybody's account. A database that's paid for doesn't have this limit.
           <br />
           <br />
-          The app then says <strong>The app can't reach its database</strong>, and that page has the steps for making a new
-          one. If you already had the app open, refresh it to see that page. Once that's done, make your own account with the app password, add everybody else again, collect the feeds
+          The app then says <strong>The app can't reach its database</strong>, with the steps for making a new one. On a
+          page you already had open, it says so along the bottom. Once that's done, make your own account with the app password, add everybody else again, collect the feeds
           and check every product.
         </Alert>
         <Alert tone="info" title="“Can't reach the app” usually means it's starting up">
-          That page keeps trying, so there's no need to refresh it. The app restarts when it is updated, and if it uses
+          The page keeps trying, so there's no need to refresh it. If you already had a page open, it stays as it was and
+          carries on by itself. A button you pressed while the app was away has to be pressed again. The app restarts
+          when it is updated, and if it uses
           more memory than the hosting plan allows, as happened on 17 November 2026. <strong>Admin → System status → Server memory</strong>{' '}
           should say something like “512 MB — the app's working memory is capped at 275 MB”. If it says the app hasn't been
           told its limit, report it.

@@ -441,6 +441,21 @@ describe('signing in', { skip: !DATABASE_URL && 'DATABASE_URL not set' }, () => 
       await signIn({ email: SAM.email, password: 'velvet anchor pickle' });
       assert.equal((await new Browser().post('/api/auth/password', { current: 'x', next: 'y' })).status, 401);
     });
+
+    it('does not take one that is too easy for a wrong one, however often it is tried', async () => {
+      const setUp = new Browser();
+      for (let i = 0; i < 12; i += 1) {
+        const weak = await setUp.post('/api/auth/set-up', { appPassword: APP_PASSWORD, ...ALEX, password: 'goldsmiths' });
+        assert.equal(weak.status, 400, weak.text);
+      }
+      const { sam } = await everybodyIsIn();
+      for (let i = 0; i < 12; i += 1) {
+        const weak = await sam.post('/api/auth/password', { current: SAM.password, next: `easy ${i}` });
+        assert.equal(weak.status, 400, weak.text);
+      }
+      const changed = await sam.post('/api/auth/password', { current: SAM.password, next: 'velvet anchor pickle' });
+      assert.equal(changed.status, 200, changed.text);
+    });
   });
 
   describe('who did what', () => {
@@ -478,6 +493,48 @@ describe('signing in', { skip: !DATABASE_URL && 'DATABASE_URL not set' }, () => 
       }
       const { headers } = await sam.get('/');
       assert.match(headers.get('content-security-policy') ?? '', /frame-ancestors 'none'/);
+    });
+
+    it('takes a few kilobytes from a stranger and reads nothing else of theirs', async () => {
+      const stranger = new Browser();
+      const long = await stranger.post('/api/auth/login', { email: `${'a'.repeat(20_000)}@example.com`, password: 'x' });
+      assert.equal(long.status, 413);
+      // Turned away before it is looked at: it is neither too big nor broken, as far as they are told.
+      assert.equal((await stranger.post('/api/products', { internalSku: 'a'.repeat(3_000_000) })).status, 401);
+      assert.equal((await stranger.post('/api/products', '{"broken')).status, 401);
+
+      const { sam } = await everybodyIsIn();
+      const broken = await sam.post('/api/products', '{"broken');
+      assert.deepEqual([broken.status, broken.json.error], [400, 'That request could not be read.']);
+      assert.equal((await sam.session()).state, 'signed_in');
+    });
+
+    it('says so about a character that cannot be kept', async () => {
+      const { alex } = await everybodyIsIn();
+      for (const answer of [
+        await alex.get('/api/comparison?search=omega%00'),
+        await alex.post('/api/products', { internalSku: 'tst-signin-2', brand: 'B', productName: 'A \u0000watch' }),
+      ]) {
+        assert.equal(answer.status, 400, answer.text);
+        assert.match(answer.json.error, /hidden character/);
+      }
+    });
+
+    it('keeps no link that would run something, and no page runs a script but its own', async () => {
+      const { alex, sam } = await everybodyIsIn();
+      const add = (ourProductUrl: string) =>
+        sam.post('/api/products', { internalSku: 'tst-signin-3', brand: 'B', productName: 'A watch', ourProductUrl });
+      for (const trick of ['javascript:alert(1)', ' JavaScript:alert(1)', 'data:text/html,<script>', 'www.example.com/p/1']) {
+        const refused = await add(trick);
+        assert.equal(refused.status, 400, trick);
+        assert.match(refused.json.error, /has to start with https/);
+      }
+      const added = await add('https://www.example.com/p/1');
+      assert.equal(added.status, 201, added.text);
+      await alex.ask('DELETE', `/api/products/${added.json.productId}`);
+      const { headers } = await sam.get('/');
+      const scripts = /script-src ([^;]*)/.exec(headers.get('content-security-policy') ?? '')?.[1];
+      assert.equal(scripts, "'self'");
     });
 
     it('never writes what was sent into the log, even when it could not be read', async () => {

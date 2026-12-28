@@ -756,16 +756,121 @@ export function onAccessChanged(tell: () => void): () => void {
   };
 }
 
-async function request<T>(path: string, init?: RequestInit): Promise<T> {
-  const response = await fetch(path, {
-    ...init,
-    headers: {
-      ...(init?.body instanceof FormData ? {} : { 'content-type': 'application/json' }),
-      ...init?.headers,
-    },
-  });
+let unusable: ((why: ApiError) => void) | null = null;
+let outage: { over: Promise<void>; end: () => void } | null = null;
 
-  const text = await response.text();
+/**
+ * Be told when a page that is open cannot reach the app, or the app its
+ * database. Whoever is told finds out when that is over and calls `appIsBack`:
+ * everything the pages asked for meanwhile has been waiting for it.
+ */
+export function onUnusable(tell: (why: ApiError) => void): () => void {
+  unusable = tell;
+  return () => {
+    if (unusable === tell) unusable = null;
+  };
+}
+
+export function appIsBack(): void {
+  outage?.end();
+  outage = null;
+}
+
+/** Say what is wrong, and wait until it has been put right. */
+function untilItIsBack(why: ApiError): Promise<void> {
+  if (!outage) {
+    let end = () => {};
+    const over = new Promise<void>((resolve) => {
+      end = resolve;
+    });
+    outage = { over, end };
+  }
+  unusable?.(why);
+  return outage.over;
+}
+
+/** Whether the app could not be used at all, whatever had been asked of it. */
+function isOutage(err: unknown): err is ApiError {
+  return err instanceof ApiError && (err.kind === 'app' || err.kind === 'starting' || err.kind === 'database');
+}
+
+/** How long one that was only cut off waits before it is asked again. */
+const BLIP_MS = 1_500;
+/** Something that fails every time although the app is up is shown as having failed. */
+const MOST_GOES = 3;
+
+/** What pages are waiting to be told: one that asks every few seconds must not pile up. */
+const waiting = new Map<string, Promise<unknown>>();
+
+/**
+ * Ask the server for something, or have it do something.
+ *
+ * What a page asks to see waits while the app is away, so that a page left open
+ * carries on by itself. Something to be *done* is not sent twice: it may have
+ * been done before the answer was lost. Whoever pressed the button is told.
+ */
+async function request<T>(path: string, init?: RequestInit): Promise<T> {
+  // How whoever draws the page finds out that the app is back: this one has to be answered now.
+  if (path === '/api/auth/session') return ask<T>(path, init);
+
+  if ((init?.method ?? 'GET') !== 'GET') {
+    try {
+      return await ask<T>(path, init);
+    } catch (err) {
+      if (!isOutage(err) || !unusable) throw err;
+      const over = untilItIsBack(err);
+      // Turned away while it was starting up, before anything was done about it.
+      if (err.kind !== 'starting') throw err;
+      await over;
+      return ask<T>(path, init);
+    }
+  }
+
+  const already = waiting.get(path);
+  if (already) return already as Promise<T>;
+  try {
+    return await ask<T>(path, init);
+  } catch (err) {
+    if (!isOutage(err) || !unusable) throw err;
+    const again = waiting.get(path) ?? askAgain(path, init, err).finally(() => waiting.delete(path));
+    waiting.set(path, again);
+    return again as Promise<T>;
+  }
+}
+
+async function askAgain(path: string, init: RequestInit | undefined, first: ApiError): Promise<unknown> {
+  let why = first;
+  for (let go = 1; go <= MOST_GOES; go += 1) {
+    // Cut off once is no reason to alarm anybody: a computer waking up, a restart behind the scenes.
+    if (go === 1 && why.kind === 'app') await new Promise((resolve) => setTimeout(resolve, BLIP_MS));
+    else await untilItIsBack(why);
+    try {
+      return await ask(path, init);
+    } catch (err) {
+      if (!isOutage(err)) throw err;
+      why = err;
+    }
+  }
+  throw why;
+}
+
+/** One request, and its answer. */
+async function ask<T>(path: string, init?: RequestInit): Promise<T> {
+  let response: Response;
+  let text: string;
+  try {
+    response = await fetch(path, {
+      ...init,
+      headers: {
+        ...(init?.body instanceof FormData ? {} : { 'content-type': 'application/json' }),
+        ...init?.headers,
+      },
+    });
+    text = await response.text();
+  } catch {
+    throw new ApiError('The app did not answer. Try again in a moment.', 0, 'app', undefined, 'It did not answer.');
+  }
+
   let payload: unknown = null;
   if (text) {
     try {
@@ -777,7 +882,9 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
       // it was previously rendered verbatim, HTML tags and inline CSS and
       // all, inside an alert box on the page.
       console.warn(`Non-JSON response from ${path} (${response.status}):`, text.slice(0, 2000));
-      payload = { error: `The server sent back something unexpected (HTTP ${response.status}).` };
+      const error = `The server sent back something unexpected (HTTP ${response.status}).`;
+      // A page where our answer should be, or a failure that is not ours: the app itself was not reached.
+      throw new ApiError(error, response.status, response.ok || response.status >= 500 ? 'app' : undefined);
     }
   }
 

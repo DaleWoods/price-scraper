@@ -902,6 +902,34 @@ code {
   to { opacity: 1; transform: none; }
 }
 
+/* ---------- The app went away while a page was open ---------- */
+
+/* Along the foot of the window, over the page and out of the way of what is on it. */
+.trouble-bar {
+  position: fixed;
+  inset: auto 0 0;
+  z-index: 90;
+  max-height: 70vh;
+  overflow-y: auto;
+  display: grid;
+  gap: var(--sp-2);
+  padding: var(--sp-4) var(--sp-8);
+  font-size: var(--text-sm);
+  line-height: 1.5;
+  color: var(--text);
+  background: var(--danger-bg);
+  border-top: 3px solid var(--danger-fg);
+  box-shadow: 0 -10px 30px rgba(36, 26, 77, 0.18);
+}
+.trouble-bar--starting { background: var(--info-bg); border-top-color: var(--info-fg); }
+.trouble-bar p { margin: 0; }
+.trouble-bar__next { color: var(--text-muted); }
+.trouble-bar .login__steps ol { max-width: 860px; padding-bottom: var(--sp-2); }
+/* The end of the page can still be scrolled to. */
+body:has(.trouble-bar) { padding-bottom: 130px; }
+/* Messages about what was just pressed go above it. */
+.trouble-bar ~ .toast-stack { bottom: calc(var(--sp-6) + 120px); }
+
 /* ---------- Drawer ---------- */
 
 .drawer-backdrop {
@@ -1152,6 +1180,7 @@ code {
 .login__form { display: flex; flex-direction: column; gap: var(--sp-5); }
 .login__steps { font-size: var(--text-sm); }
 .login__steps > summary { cursor: pointer; color: var(--brand-600); font-weight: 600; }
+.login__steps p { margin: var(--sp-3) 0 0; line-height: 1.55; }
 .login__steps ol { margin: var(--sp-3) 0 0; padding-left: 20px; display: grid; gap: var(--sp-3); line-height: 1.55; }
 
 /* A password box with its Show button inside it. */
@@ -1175,6 +1204,8 @@ code {
 /* ---------- People ---------- */
 
 .one-time-link {
+  /* Clear of the bar along the top when it is brought into view. */
+  scroll-margin-block: 100px var(--sp-6);
   display: grid;
   gap: var(--sp-3);
   padding: var(--sp-4) var(--sp-5);
@@ -1199,6 +1230,7 @@ code {
 .people__row .badge { justify-self: start; }
 .people__who { min-width: 0; overflow-wrap: anywhere; }
 .people__actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: var(--sp-2); }
+.people__row .one-time-link { grid-column: 1 / -1; margin: var(--sp-2) 0; }
 
 @media (max-width: 1200px) {
   /* The buttons go under the person they are about. */

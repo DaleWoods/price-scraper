@@ -540,8 +540,8 @@ Everybody signs in with their own email address and a password only they know.
   pass on, which works once and for seven days. **New link** beside their name
   makes another, for somebody who has forgotten their password.
 - **`APP_PASSWORD` is not a way to sign in.** It makes the first Admin and then
-  does nothing. If every Admin is locked out, change it: it works once more, and
-  the sign-in page says so. The one used before never works again, because it may
+  does nothing. If every Admin is locked out, change it: it works once more. The
+  sign-in page has the steps. The one used before never works again, because it may
   be the password the whole team used to share.
 - Accounts are in the database, so a new empty database starts again with the
   first one.

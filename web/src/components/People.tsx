@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState, type FormEvent } from 'react';
+import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
 import { emailWith, linkFor } from '../access';
 import { api, ApiError, formatDateTime, relativeTime, type ActivityLine, type ListedPerson, type Person } from '../api';
 import { useSession } from '../session';
@@ -10,6 +10,8 @@ interface MadeLink {
   until: string;
   /** They have a password already, so this is for choosing another. */
   replaces: boolean;
+  /** Just added at the top of the card, or asked for beside their name. */
+  from: 'form' | 'row';
 }
 
 /** Who can use the app: add somebody, pass them their link, change what they can do, remove them. */
@@ -36,12 +38,15 @@ export function PeopleSection({ onDone }: { onDone: () => void }) {
     void load();
   }, [load]);
 
-  const showLink = (made: { person: Person; link: { token: string; expiresAt: string } }, replaces: boolean) =>
+  const showLink = (
+    made: { person: Person; link: { token: string; expiresAt: string } },
+    about: Pick<MadeLink, 'from' | 'replaces'>,
+  ) =>
     setLink({
       person: made.person,
       url: linkFor(window.location.origin, made.link.token),
       until: formatDateTime(made.link.expiresAt),
-      replaces,
+      ...about,
     });
 
   const add = async (event: FormEvent) => {
@@ -49,7 +54,7 @@ export function PeopleSection({ onDone }: { onDone: () => void }) {
     setAdding(true);
     setError(null);
     try {
-      showLink(await api.addPerson(form), false);
+      showLink(await api.addPerson(form), { from: 'form', replaces: false });
       setForm({ name: '', email: '', isAdmin: false });
       await load();
       onDone();
@@ -75,7 +80,9 @@ export function PeopleSection({ onDone }: { onDone: () => void }) {
   };
 
   const makeLink = (person: ListedPerson) =>
-    change(person, async () => showLink(await api.newLink(person.id), person.state === 'active'));
+    change(person, async () =>
+      showLink(await api.newLink(person.id), { from: 'row', replaces: person.state === 'active' }),
+    );
 
   const setLevel = (person: ListedPerson) => {
     const question = person.isAdmin
@@ -115,7 +122,7 @@ export function PeopleSection({ onDone }: { onDone: () => void }) {
             <Alert tone="danger">{error}</Alert>
           </div>
         )}
-        {link ? (
+        {link?.from === 'form' ? (
           <LinkToSend link={link} onDone={() => setLink(null)} />
         ) : (
           <form onSubmit={add}>
@@ -223,6 +230,9 @@ export function PeopleSection({ onDone }: { onDone: () => void }) {
                   </button>
                 </div>
               )}
+              {link?.from === 'row' && link.person.id === person.id && (
+                <LinkToSend key={link.url} link={link} onDone={() => setLink(null)} />
+              )}
             </li>
           ))}
         </ul>
@@ -253,6 +263,14 @@ function WhenLastHere({ person }: { person: ListedPerson }) {
 function LinkToSend({ link, onDone }: { link: MadeLink; onDone: () => void }) {
   const toast = useToast();
   const { person, url, until, replaces } = link;
+  const box = useRef<HTMLDivElement>(null);
+
+  // It opens above or below what was pressed, which on a long list can be off the screen.
+  useEffect(() => {
+    box.current?.querySelector('input')?.focus({ preventScroll: true });
+    box.current?.scrollIntoView({ block: 'nearest' });
+  }, []);
+
   const copy = async () => {
     try {
       await navigator.clipboard.writeText(url);
@@ -262,7 +280,7 @@ function LinkToSend({ link, onDone }: { link: MadeLink; onDone: () => void }) {
     }
   };
   return (
-    <div className="one-time-link">
+    <div className="one-time-link" ref={box}>
       <div className="cell-primary">Now send {person.name} this link</div>
       <p className="small muted">
         {replaces

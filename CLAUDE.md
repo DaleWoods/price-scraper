@@ -102,7 +102,8 @@ for problems that have actually happened, with the real numbers.
   page (Render's "Bad Gateway" HTML, a Cloudflare block page) was rendered
   whole inside an `<Alert>`, tags and inline CSS included. It now logs the
   real body to the console and shows a short, fixed message naming the HTTP
-  status instead. Keep it that way if `request()` is touched again.
+  status instead. Keep it that way if `ask()`, which now does that for
+  `request()`, is touched again.
 - **Undercut alerts are per (product, competitor, fascia) and self-resolving.**
   `services/alerts.ts`'s `syncUndercutAlerts` runs after every price
   observation and checks it against *every* fascia that prices the product —
@@ -975,7 +976,10 @@ for problems that have actually happened, with the real numbers.
   together the last waited 13 seconds, and a health check meanwhile was answered
   in 50 ms. `signInLimit.ts` counts wrong ones by email address and place together:
   behind Render's servers everybody can look like one visitor, and counting by
-  place alone would let one person's mistakes lock out the team.
+  place alone would let one person's mistakes lock out the team. Known and
+  accepted: somebody sending sign-ins for made-up addresses without end can keep
+  that queue full, and nobody else can sign in while they do. Whoever is signed in
+  already is not affected.
 - **The app stays up without its database, and says so.** It listens first, then
   waits for a database for as long as that takes (`db/availability.ts`), then
   migrates. `/api/health` answers 200 with `degraded` when there is none, on
@@ -998,6 +1002,14 @@ for problems that have actually happened, with the real numbers.
   listening once it hands one over, and losing it with nobody listening stops the
   whole app. `withTransaction` listens; do not take a client from the pool
   anywhere else.
+- **A page that is open waits too, but never presses a button twice.** What a page
+  asks to *see* is asked again once the app or its database is back (`request()` in
+  web/src/api.ts); something to be *done* may have been done before the answer was
+  lost, so whoever pressed it is told instead. `App.tsx` says what is wrong along
+  the bottom of the page and finds out when it is over (`onUnusable`, `appIsBack`).
+  A page that asks every few seconds must join what is already waiting, or hours of
+  questions arrive at once; `outage.test.ts` holds it to that. Before this, a page
+  left open during a check stopped following it at the first failed request.
 - **"The database cannot be reached" is decided in `db/pool.ts`**
   (`DatabaseUnreachableError`), never from an error code further up: a competitor
   or the feed server refusing a connection gives the same code.

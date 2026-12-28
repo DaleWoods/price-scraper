@@ -60,7 +60,7 @@ export function troubleFrom(err: unknown): Trouble {
   if (err instanceof ApiError) {
     if (err.kind === 'starting') return { kind: 'starting' };
     if (err.kind === 'database') return { kind: 'database', reason: err.reason ?? '' };
-    return { kind: 'app', reason: err.message };
+    return { kind: 'app', reason: err.reason ?? err.message };
   }
   return { kind: 'app', reason: 'It did not answer.' };
 }

@@ -44,13 +44,30 @@ export function getPool(): pg.Pool {
   return pool;
 }
 
-/** Say so when it is the database itself that could not be reached. */
+/** Something typed, pasted or uploaded has a character in it that the database cannot hold. */
+export class HiddenCharacterError extends Error {
+  constructor(cause: unknown) {
+    super("There's a hidden character in that, which can't be kept. If you pasted it, type it instead.", { cause });
+    this.name = 'HiddenCharacterError';
+  }
+}
+
+/** The database's own codes for one. */
+const HIDDEN_CHARACTER = new Set(['22021', '22P05']);
+
+/** Put into words what is not a mistake of ours: the database is away, or cannot hold what it was given. */
+function inWords(err: unknown): unknown {
+  const reason = whyUnreachable(err);
+  if (reason) return new DatabaseUnreachableError(reason, err);
+  if (HIDDEN_CHARACTER.has((err as { code?: string } | null)?.code ?? '')) return new HiddenCharacterError(err);
+  return err;
+}
+
 async function reaching<T>(work: Promise<T>): Promise<T> {
   try {
     return await work;
   } catch (err) {
-    const reason = whyUnreachable(err);
-    throw reason ? new DatabaseUnreachableError(reason, err) : err;
+    throw inWords(err);
   }
 }
 
@@ -138,9 +155,8 @@ export async function withTransaction<T>(fn: (client: pg.PoolClient) => Promise<
   } catch (err) {
     // The database undoes it by itself when the connection has gone.
     if (!lost) await client.query('ROLLBACK').catch(onLost);
-    const cause = lost ?? err;
-    const reason = whyUnreachable(cause) ?? (lost ? 'It closed the connection.' : null);
-    throw reason ? new DatabaseUnreachableError(reason, cause) : err;
+    if (lost) throw new DatabaseUnreachableError(whyUnreachable(lost) ?? 'It closed the connection.', lost);
+    throw inWords(err);
   } finally {
     client.removeListener('error', onLost);
     client.release(lost ?? undefined);

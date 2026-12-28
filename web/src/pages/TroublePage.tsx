@@ -33,32 +33,67 @@ export function TroublePage({ trouble }: { trouble: Trouble }) {
         {trouble.reason} Nobody can use the app until this is put right. Please tell whoever looks after it.
       </p>
       <TryingAgain />
-      <details className="login__steps">
-        <summary>How to put it right</summary>
-        <ol>
-          <li>
-            In Render, open the app's database. A free one stops working 30 days after it was made, and is deleted two
-            weeks after that. If it's running, restart the app and wait a minute.
-          </li>
-          <li>
-            If it has stopped or gone, make a new one: <strong>New</strong>, then <strong>Postgres</strong>, in the same
-            region as the app. Render allows one free database at a time, so delete the old one first if it's still
-            listed.
-          </li>
-          <li>
-            On the new database's page, press <strong>Connect</strong> and copy the <strong>Internal Database URL</strong>.
-          </li>
-          <li>
-            On the app's <strong>Environment</strong> page, press <strong>Edit</strong>, replace the value of{' '}
-            <strong>DATABASE_URL</strong> with it, and choose <strong>Save and deploy</strong>.
-          </li>
-          <li>
-            Come back here. The app sets itself up from empty, so accounts, prices and settings start again, and the
-            first thing it asks is for you to make your account.
-          </li>
-        </ol>
-      </details>
+      <HowToPutItRight />
     </SignInFrame>
+  );
+}
+
+/**
+ * The same, along the foot of a page that was already open. Nothing on that page
+ * is lost, and whatever it was loading arrives once the app is back.
+ */
+export function TroubleBar({ trouble }: { trouble: Trouble }) {
+  return (
+    <div className={`trouble-bar trouble-bar--${trouble.kind}`} role="alert">
+      {trouble.kind === 'starting' ? (
+        <p>
+          <strong>The app is starting up.</strong> This takes a few seconds.
+        </p>
+      ) : trouble.kind === 'app' ? (
+        <p>
+          <strong>Can't reach the app.</strong> {trouble.reason} It may be restarting after an update, or your internet
+          connection may be down.
+        </p>
+      ) : (
+        <p>
+          <strong>The app can't reach its database.</strong> {trouble.reason} Please tell whoever looks after the app.
+        </p>
+      )}
+      <p className="trouble-bar__next">
+        <span className="spinner" /> Nothing can be loaded or saved until it's back. This page then carries on by itself.
+      </p>
+      {trouble.kind === 'database' && <HowToPutItRight />}
+    </div>
+  );
+}
+
+function HowToPutItRight() {
+  return (
+    <details className="login__steps">
+      <summary>How to put it right</summary>
+      <ol>
+        <li>
+          In Render, open the app's database. A free one stops working 30 days after it was made, and is deleted two
+          weeks after that. If it's running, restart the app and wait a minute.
+        </li>
+        <li>
+          If it has stopped or gone, make a new one: <strong>New</strong>, then <strong>Postgres</strong>, in the same
+          region as the app. Render allows one free database at a time, so delete the old one first if it's still
+          listed.
+        </li>
+        <li>
+          On the new database's page, press <strong>Connect</strong> and copy the <strong>Internal Database URL</strong>.
+        </li>
+        <li>
+          On the app's <strong>Environment</strong> page, press <strong>Edit</strong>, replace the value of{' '}
+          <strong>DATABASE_URL</strong> with it, and choose <strong>Save and deploy</strong>.
+        </li>
+        <li>
+          Come back here. The app sets itself up from empty, so accounts, prices and settings start again, and the
+          first thing it asks is for you to make your account.
+        </li>
+      </ol>
+    </details>
   );
 }
 

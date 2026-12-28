@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useState } from 'react';
 import { Link, NavLink, Navigate, Route, Routes, useLocation } from 'react-router-dom';
 import { tokenFrom, troubleFrom, WELCOME, type Trouble } from './access';
-import { api, onAccessChanged, type SessionInfo } from './api';
+import { api, appIsBack, onAccessChanged, onUnusable, type SessionInfo } from './api';
 import { EmptyState, useToast } from './components/ui';
 import { AccountPage } from './pages/AccountPage';
 import { AlertsPage } from './pages/AlertsPage';
@@ -15,7 +15,7 @@ import { LoginPage } from './pages/LoginPage';
 import { CheckPage } from './pages/CheckPage';
 import { RunsPage } from './pages/RunsPage';
 import { SetUpPage } from './pages/SetUpPage';
-import { NoAppPasswordPage, TroublePage } from './pages/TroublePage';
+import { NoAppPasswordPage, TroubleBar, TroublePage } from './pages/TroublePage';
 import { WelcomePage } from './pages/WelcomePage';
 import { SessionProvider, useIsAdmin, useSession } from './session';
 
@@ -82,18 +82,23 @@ function NavItemLink({ item, badge }: { item: NavItem; badge?: number }) {
   );
 }
 
+/** How soon to see whether the app can be used again. */
+const ASK_AGAIN_MS: Record<Trouble['kind'], number> = { starting: 2_000, app: 5_000, database: 10_000 };
+
 /** Decides what whoever has opened the app sees: the app, or the way into it. */
 export function App() {
   const location = useLocation();
   const toast = useToast();
   const [session, setSession] = useState<SessionInfo | null>(null);
   const [trouble, setTrouble] = useState<Trouble | null>(null);
-  const [usingAppPassword, setUsingAppPassword] = useState(false);
+  /** How many times an Admin has pressed "I'm locked out" since anybody was last signed in. */
+  const [lockedOut, setLockedOut] = useState(0);
 
   const loadSession = useCallback(async () => {
     try {
       setSession(await api.session());
       setTrouble(null);
+      appIsBack();
     } catch (err) {
       setTrouble(troubleFrom(err));
     }
@@ -106,10 +111,13 @@ export function App() {
   // Signed out, removed or no longer an Admin: find out, and show what they may see now.
   useEffect(() => onAccessChanged(() => void loadSession()), [loadSession]);
 
-  // There is nothing to press on a page that says the app is down, so it asks again by itself.
+  // The app or its database went away under a page that was open.
+  useEffect(() => onUnusable((err) => setTrouble((current) => current ?? troubleFrom(err))), []);
+
+  // There is nothing to press while the app is down, so it is asked again until it answers.
   useEffect(() => {
     if (!trouble) return;
-    const timer = setTimeout(() => void loadSession(), trouble.kind === 'starting' ? 2_000 : 10_000);
+    const timer = setTimeout(() => void loadSession(), ASK_AGAIN_MS[trouble.kind]);
     return () => clearTimeout(timer);
   }, [trouble, loadSession]);
 
@@ -124,39 +132,59 @@ export function App() {
     );
   }
 
-  if (location.pathname === WELCOME) {
-    return <WelcomePage token={tokenFrom(location.hash)} signedInAs={session.person} onSignedIn={loadSession} />;
-  }
+  const signedIn = async () => {
+    await loadSession();
+    setLockedOut(0);
+  };
 
-  switch (session.state) {
-    case 'no_app_password':
-      return <NoAppPasswordPage />;
-    case 'set_up':
-      return (
-        <SetUpPage
-          isFirst
-          onSignedIn={async () => {
-            await loadSession();
-            toast("You're in. Add everybody else in Admin, under People.", 'ok');
-          }}
-        />
-      );
-    case 'signed_out':
-      return usingAppPassword && session.appPasswordWorks ? (
-        <SetUpPage isFirst={false} onSignedIn={loadSession} onCancel={() => setUsingAppPassword(false)} />
-      ) : (
-        <LoginPage
-          onSignedIn={loadSession}
-          onUseAppPassword={session.appPasswordWorks ? () => setUsingAppPassword(true) : undefined}
-        />
-      );
-    default:
-      return (
-        <SessionProvider value={session}>
-          <Frame onSignedOut={loadSession} />
-        </SessionProvider>
-      );
-  }
+  const screen = () => {
+    if (location.pathname === WELCOME) {
+      return <WelcomePage token={tokenFrom(location.hash)} signedInAs={session.person} onSignedIn={loadSession} />;
+    }
+    switch (session.state) {
+      case 'no_app_password':
+        return <NoAppPasswordPage />;
+      case 'set_up':
+        return (
+          <SetUpPage
+            isFirst
+            onSignedIn={async () => {
+              await loadSession();
+              toast("You're in. Add everybody else in Admin, under People.", 'ok');
+            }}
+          />
+        );
+      case 'signed_out':
+        return lockedOut > 0 && session.appPasswordWorks ? (
+          <SetUpPage isFirst={false} onSignedIn={signedIn} onCancel={() => setLockedOut(0)} />
+        ) : (
+          <LoginPage
+            onSignedIn={signedIn}
+            lockedOut={lockedOut > 0}
+            notChangedYet={lockedOut > 1 && !trouble}
+            onLockedOut={async () => {
+              // The app password may have been changed since this page was opened.
+              await loadSession();
+              setLockedOut((times) => times + 1);
+            }}
+          />
+        );
+      default:
+        return (
+          <SessionProvider value={session}>
+            <Frame onSignedOut={loadSession} />
+          </SessionProvider>
+        );
+    }
+  };
+
+  // A page that is open stays as it is while the app is away: what is on it may still be wanted.
+  return (
+    <>
+      {screen()}
+      {trouble && <TroubleBar trouble={trouble} />}
+    </>
+  );
 }
 
 /** The app itself: the menu, the bar along the top, and the page that is open. */

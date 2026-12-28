@@ -6,11 +6,16 @@ import { Alert } from '../components/ui';
 
 export function LoginPage({
   onSignedIn,
-  onUseAppPassword,
+  lockedOut,
+  notChangedYet,
+  onLockedOut,
 }: {
   onSignedIn: () => Promise<void>;
-  /** Given only when the app password would let a locked-out Admin back in. */
-  onUseAppPassword?: () => void;
+  /** An Admin has said they cannot get in, and the app password would not let them in as it is. */
+  lockedOut: boolean;
+  /** They have said so again, and it is still the one that has been used. */
+  notChangedYet: boolean;
+  onLockedOut: () => Promise<void>;
 }) {
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
@@ -58,13 +63,37 @@ export function LoginPage({
       <p className="muted small">
         New here, or forgotten your password? Ask an Admin to send you a link. You choose your own password with it.
       </p>
-      {onUseAppPassword && (
-        <p className="small">
-          <button type="button" className="text-button" onClick={onUseAppPassword}>
-            I'm an Admin and I'm locked out
-          </button>
-        </p>
-      )}
+      <div className="login__steps">
+        <button type="button" className="text-button" aria-expanded={lockedOut} onClick={() => void onLockedOut()}>
+          I'm an Admin and I'm locked out
+        </button>
+        {lockedOut && (
+          <>
+            <p>If there's another Admin, ask them for a new link. If not, the app password lets you back in:</p>
+            <ol>
+              <li>
+                In Render, open the app, go to its <strong>Environment</strong> page and press <strong>Edit</strong>.
+              </li>
+              <li>
+                Change <strong>APP_PASSWORD</strong> to a new long password. It has to be a different one: each works
+                once.
+              </li>
+              <li>
+                Choose <strong>Save and deploy</strong>, and wait a few minutes for the app to restart.
+              </li>
+              <li>
+                Come back here and press <strong>I'm an Admin and I'm locked out</strong> again.
+              </li>
+            </ol>
+            {notChangedYet && (
+              <p role="status">
+                <strong>The app password hasn't changed yet.</strong> If you've just saved a new one, give the app a few
+                minutes to restart.
+              </p>
+            )}
+          </>
+        )}
+      </div>
     </SignInFrame>
   );
 }

@@ -291,6 +291,29 @@ describe('importFeed against a database', { skip: !DATABASE_URL && 'DATABASE_URL
     assert.equal(siteFromUrl('https://www.mappinandwebb.com/x'), 'Mappin & Webb');
   });
 
+  it('keeps a product whose link is not a web address, without the link', async () => {
+    const result = await importFeed(
+      feed([
+        row(skus[0]!, '100.0 GBP', { link: 'javascript:alert(1)' }),
+        row(skus[1]!, '200.0 GBP', { link: 'https://example.test/kept' }),
+      ]),
+      'links.tsv',
+      fasciaCode,
+    );
+    assert.equal(result.pricesWritten, 2);
+    const { rows } = await query<{ our_product_url: string | null; product_url: string | null }>(
+      `SELECT p.our_product_url, fp.product_url FROM products p
+         JOIN fascia_prices fp ON fp.product_id = p.id
+         JOIN fascias f ON f.id = fp.fascia_id AND f.code = $2
+        WHERE p.internal_sku = ANY($1) ORDER BY p.internal_sku`,
+      [skus, fasciaCode],
+    );
+    assert.deepEqual(rows, [
+      { our_product_url: null, product_url: null },
+      { our_product_url: 'https://example.test/kept', product_url: 'https://example.test/kept' },
+    ]);
+  });
+
   it('is not thrown by an unfamiliar availability value — fails open rather than dropping the whole feed', async () => {
     const result = await importFeed(
       feed([row(skus[0]!, '100.0 GBP', { availability: 'special_order' })]),

@@ -4,7 +4,7 @@ import express, { type NextFunction, type Request, type Response } from 'express
 import cookieParser from 'cookie-parser';
 import { env } from './config/env.js';
 import { databaseAvailability, needsDatabase, sayUnreachable } from './db/availability.js';
-import { query } from './db/pool.js';
+import { HiddenCharacterError, query } from './db/pool.js';
 import { DatabaseUnreachableError } from './db/unreachable.js';
 import { logger } from './lib/logger.js';
 import { TooBusyError } from './lib/passwords.js';
@@ -125,7 +125,7 @@ export function createApp(): express.Express {
     });
   });
 
-  app.use((err: Error & { status?: number; type?: string; code?: unknown }, _req: Request, res: Response, _next: NextFunction) => {
+  app.use((err: Error & { status?: number; type?: string }, _req: Request, res: Response, _next: NextFunction) => {
     if (err instanceof PeopleError) {
       res.status(err.status).json({ error: err.message });
       return;
@@ -140,9 +140,8 @@ export function createApp(): express.Express {
       res.status(err.status ?? 400).json({ error: 'That request could not be read.' });
       return;
     }
-    // The database's codes for a character it cannot hold.
-    if (err.code === '22021' || err.code === '22P05') {
-      res.status(400).json({ error: 'That has a hidden character in it. Type it again instead of pasting it.' });
+    if (err instanceof HiddenCharacterError) {
+      res.status(400).json({ error: err.message });
       return;
     }
     logger.error('http', err.message, err);

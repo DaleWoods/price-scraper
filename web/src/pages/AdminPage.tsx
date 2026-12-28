@@ -87,15 +87,18 @@ export function AdminPage() {
       <SystemStatusSection status={status} loading={loading} />
       <ScrapeHealthSection />
       <CataloguesSection />
-      <AlertSettingsSection toast={toast} />
+      <AlertSettingsSection toast={toast} onDone={somethingWasDone} />
       <CompetitorsSection
         competitors={competitors}
         loading={loading}
-        onChange={load}
+        onChange={async () => {
+          somethingWasDone();
+          await load();
+        }}
         toast={toast}
       />
-      <ScheduleSection toast={toast} />
-      <FeedSourceSection toast={toast} />
+      <ScheduleSection toast={toast} onDone={somethingWasDone} />
+      <FeedSourceSection toast={toast} onDone={somethingWasDone} />
       <VerificationSection competitors={competitors} toast={toast} />
       <UrlTesterSection competitors={competitors} />
 
@@ -424,8 +427,10 @@ function hostOf(url: string): string {
  */
 function AlertSettingsSection({
   toast,
+  onDone,
 }: {
   toast: (message: string, tone?: 'ok' | 'error' | 'info') => void;
+  onDone: () => void;
 }) {
   const [settings, setSettings] = useState<AlertSettings | null>(null);
   const [saving, setSaving] = useState(false);
@@ -443,6 +448,7 @@ function AlertSettingsSection({
     try {
       setSettings(await api.saveAlertSettings(settings));
       toast('Alert settings saved.', 'ok');
+      onDone();
     } catch (err) {
       toast(err instanceof ApiError ? err.message : 'Could not save the alert settings', 'error');
     } finally {
@@ -622,8 +628,10 @@ const JOB_OUTCOME: Record<string, string> = { ok: 'Started the check', failed: '
  */
 function ScheduleSection({
   toast,
+  onDone,
 }: {
   toast: (message: string, tone?: 'ok' | 'error' | 'info') => void;
+  onDone: () => void;
 }) {
   const [status, setStatus] = useState<SchedulerStatus | null>(null);
   const [busy, setBusy] = useState(false);
@@ -650,6 +658,7 @@ function ScheduleSection({
       toast(err instanceof ApiError ? err.message : 'Could not start the nightly job', 'error');
     } finally {
       setBusy(false);
+      onDone();
     }
   };
 
@@ -752,8 +761,10 @@ const INGEST_STATUS: Record<string, { label: string; tone: string }> = {
  */
 function FeedSourceSection({
   toast,
+  onDone,
 }: {
   toast: (message: string, tone?: 'ok' | 'error' | 'info') => void;
+  onDone: () => void;
 }) {
   const [listing, setListing] = useState<FeedSourceListing | null>(null);
   const [report, setReport] = useState<FeedIngestReport | null>(null);
@@ -786,6 +797,7 @@ function FeedSourceSection({
       toast(err instanceof ApiError ? err.message : 'Could not collect the feeds', 'error');
     } finally {
       setBusy(false);
+      onDone();
     }
   };
 
