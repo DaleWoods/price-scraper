@@ -1,9 +1,11 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { api, ApiError, type ComparisonResponse, type Fascia, type LookupStanding } from '../api';
+import { useEffect, useMemo, useState } from 'react';
+import { api, type LookupStanding } from '../api';
+import { OurSiteField } from '../components/OurSite';
 import { PriceTable, StandingTiles } from '../components/prices';
-import { ProductDrawer, useCheckNow } from '../components/ProductDrawer';
-import { RunProgressPanel } from '../components/RunProgress';
-import { Alert, Card, EmptyState, TableSkeleton, useToast } from '../components/ui';
+import { ProductDrawer, useCheckNow, useOpenProduct } from '../components/ProductDrawer';
+import { CheckEverything, RunProgressPanel } from '../components/RunProgress';
+import { Alert, Card, EmptyState, TableSkeleton } from '../components/ui';
+import { useLoaded, useOurSites } from '../loading';
 import { lineFromRow } from '../priceLine';
 import { STANDING_WORDS, whyEmpty } from '../standing';
 
@@ -11,108 +13,48 @@ const MAIN_TILES: LookupStanding[] = ['higher', 'equal', 'lower', 'not_sold', 'n
 const PAGE = 100;
 
 const count = (value: number) => value.toLocaleString('en-GB');
+const lookAtCheck = () => api.runProgress();
 
 /**
  * All products: everything one of our sites sells, beside what each competitor
  * charges for it. It reports; what to do about any of it is for the reader.
  */
 export function ComparisonPage() {
-  const toast = useToast();
   const { checking, checkNow } = useCheckNow();
-  const [data, setData] = useState<ComparisonResponse | null>(null);
-  const [error, setError] = useState<string | null>(null);
-  const [facets, setFacets] = useState<{ brands: string[]; categories: string[] }>({ brands: [], categories: [] });
-  const [openId, setOpenId] = useState<number | null>(null);
 
-  // Prices are per site, so this chooses whose price the whole page compares.
-  const [fascias, setFascias] = useState<Fascia[] | null>(null);
-  const [fascia, setFascia] = useState('');
+  const ours = useOurSites();
+  const { sites, site: fascia } = ours;
   const [search, setSearch] = useState('');
   const [brand, setBrand] = useState('');
   const [category, setCategory] = useState('');
   const [standing, setStanding] = useState<LookupStanding | null>(null);
   const [pageSize, setPageSize] = useState(PAGE);
-
-  const [runWatch, setRunWatch] = useState(0);
-  const [fullRunning, setFullRunning] = useState(false);
+  const { data: facets } = useLoaded(api.facets);
 
   const filters = useMemo(() => ({ fascia, search, brand, category, standing }), [fascia, search, brand, category, standing]);
 
-  useEffect(() => {
-    api
-      .fascias()
-      .then((response) => {
-        setFascias(response.fascias);
-        setFascia((current) => current || (response.fascias[0]?.code ?? ''));
-      })
-      // The page still works: the server falls back to the first site.
-      .catch(() => setFascias([]));
-    api
-      .facets()
-      .then(setFacets)
-      .catch(() => undefined);
-  }, []);
-
-  // Answers can arrive out of order: a wide search is slower than the narrower
-  // one typed after it. Only the answer to the latest question is shown.
-  const asked = useRef(0);
-  const load = useCallback(async () => {
-    const question = ++asked.current;
-    try {
-      const response = await api.comparison({ ...filters, limit: pageSize });
-      if (question !== asked.current) return;
-      setData(response);
-      setError(null);
-    } catch (err) {
-      if (question !== asked.current) return;
-      setError(err instanceof ApiError ? err.message : 'Could not load the prices');
-    }
-  }, [filters, pageSize]);
-
-  useEffect(() => {
-    if (!fascias) return;
-    // Waits a moment, so typing in the search box is one request, not one a letter.
-    const timer = window.setTimeout(() => void load(), 250);
-    return () => window.clearTimeout(timer);
-  }, [load, fascias]);
+  // Without the list of our sites the server falls back to the first of them, so the page still works.
+  const ready = sites !== null || ours.error !== null;
+  const ask = useMemo(
+    () => (ready ? () => api.comparison({ ...filters, limit: pageSize }) : null),
+    [ready, filters, pageSize],
+  );
+  const { data, error, reload } = useLoaded(ask, { keep: true, wait: 250 });
 
   // A new search or filter starts again from the top.
   useEffect(() => setPageSize(PAGE), [filters]);
 
   // Is a check of every product running? The callout offering one is hidden while it is.
-  useEffect(() => {
-    let cancelled = false;
-    const look = () =>
-      api
-        .runProgress()
-        .then(({ running }) => {
-          if (!cancelled) setFullRunning(running);
-        })
-        .catch(() => undefined);
-    void look();
-    const timer = window.setInterval(look, 15_000);
-    return () => {
-      cancelled = true;
-      window.clearInterval(timer);
-    };
-  }, [runWatch]);
+  const check = useLoaded(lookAtCheck, { every: () => 15_000 });
+  const fullRunning = check.data?.running ?? false;
+  const [runWatch, setRunWatch] = useState(0);
 
-  const checkEverything = async () => {
-    try {
-      await api.startRun({ mode: 'both' });
-      setFullRunning(true);
-      setRunWatch((n) => n + 1);
-    } catch (err) {
-      toast(err instanceof ApiError ? err.message : 'Could not start the check', 'error');
-    }
-  };
-
-  const siteName = fascias?.find((option) => option.code === fascia)?.name ?? null;
+  const siteName = sites?.find((option) => option.code === fascia)?.name ?? null;
   const lines = useMemo(
     () => (data?.rows ?? []).map((row) => lineFromRow(row, data!.competitors, siteName)),
     [data, siteName],
   );
-  const open = data?.rows.find((row) => row.product.id === openId) ?? null;
+  const { opened, open, close } = useOpenProduct(data?.rows);
 
   const downloadUrl = useMemo(() => {
     const params = new URLSearchParams();
@@ -134,7 +76,7 @@ export function ComparisonPage() {
         onSelect={setStanding}
       />
 
-      <RunProgressPanel watch={runWatch} onChange={() => void load()} />
+      <RunProgressPanel watch={runWatch} onChange={() => void reload()} />
 
       {data && !fullRunning && notChecked > 0 && (
         <div className="callout">
@@ -147,15 +89,19 @@ export function ComparisonPage() {
               product.
             </div>
           </div>
-          <button type="button" className="btn btn--primary" onClick={() => void checkEverything()}>
-            Check every product now
-          </button>
+          <CheckEverything
+            className="btn btn--primary"
+            onStarted={() => {
+              void check.reload();
+              setRunWatch((n) => n + 1);
+            }}
+          />
         </div>
       )}
 
       {error && (
         <Alert tone="danger" title="Could not load the prices">
-          {error}
+          {error} Trying again…
         </Alert>
       )}
 
@@ -175,19 +121,7 @@ export function ComparisonPage() {
       >
         <div className="card__body" style={{ paddingBottom: 'var(--sp-4)' }}>
           <div className="filter-bar">
-            <div className="field">
-              <label className="label" htmlFor="fascia">
-                Our site
-              </label>
-              <select id="fascia" className="select" value={fascia} onChange={(event) => setFascia(event.target.value)}>
-                {(fascias ?? []).map((option) => (
-                  <option key={option.code} value={option.code}>
-                    {option.name}
-                    {option.priced === 0 ? ' — no prices loaded' : ''}
-                  </option>
-                ))}
-              </select>
-            </div>
+            <OurSiteField {...ours} />
             <div className="field field--grow">
               <label className="label" htmlFor="search">
                 Search
@@ -206,7 +140,7 @@ export function ComparisonPage() {
               </label>
               <select id="brand" className="select" value={brand} onChange={(event) => setBrand(event.target.value)}>
                 <option value="">All brands</option>
-                {facets.brands.map((value) => (
+                {(facets?.brands ?? []).map((value) => (
                   <option key={value} value={value}>
                     {value}
                   </option>
@@ -224,7 +158,7 @@ export function ComparisonPage() {
                 onChange={(event) => setCategory(event.target.value)}
               >
                 <option value="">All categories</option>
-                {facets.categories.map((value) => (
+                {(facets?.categories ?? []).map((value) => (
                   <option key={value} value={value}>
                     {value}
                   </option>
@@ -257,7 +191,7 @@ export function ComparisonPage() {
             <PriceTable
               lines={lines}
               competitors={data.competitors}
-              onOpen={(line) => setOpenId(line.id)}
+              onOpen={(line) => open(line.id)}
               onCheck={(line) => void checkNow(line)}
               checking={checking}
             />
@@ -275,14 +209,15 @@ export function ComparisonPage() {
         )}
       </Card>
 
-      {open && data && (
+      {opened && data && (
         <ProductDrawer
-          row={open}
-          line={lineFromRow(open, data.competitors, siteName)}
-          checking={checking === open.product.id}
+          key={opened.product.id}
+          row={opened}
+          line={lineFromRow(opened, data.competitors, siteName)}
+          checking={checking === opened.product.id}
           onCheck={checkNow}
-          onClose={() => setOpenId(null)}
-          onChanged={load}
+          onClose={close}
+          onChanged={reload}
         />
       )}
     </div>

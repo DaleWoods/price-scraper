@@ -1,5 +1,6 @@
 import { Router } from 'express';
 import { query } from '../db/pool.js';
+import { refuse } from '../middleware/refuse.js';
 import { record } from '../services/activity.js';
 import { getAlertSettings, updateAlertSettings } from '../services/alertSettings.js';
 
@@ -78,7 +79,7 @@ alertsRouter.get('/settings', async (_req, res, next) => {
  * Update the thresholds. Validated field by field so a bad value names itself
  * rather than failing as a database constraint violation.
  */
-alertsRouter.put('/settings', async (req, res) => {
+alertsRouter.put('/settings', async (req, res, next) => {
   try {
     const body = req.body ?? {};
     const patch: Record<string, number | boolean> = {};
@@ -116,7 +117,7 @@ alertsRouter.put('/settings', async (req, res) => {
     await record(req, 'Changed the alert settings');
     res.json(saved);
   } catch (err) {
-    res.status(400).json({ error: (err as Error).message });
+    refuse(err, res, next);
   }
 });
 

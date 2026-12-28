@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { after, before, describe, it } from 'node:test';
-import { isDue, localStamp } from '../src/scheduler.js';
+import { claim, feedsInWords, isDue, localStamp } from '../src/scheduler.js';
 
 /**
  * Whether the nightly job is due.
@@ -170,12 +170,24 @@ describe('isDue', () => {
   });
 });
 
+describe('what came of the feeds', () => {
+  const said = (...statuses: ('imported' | 'unchanged' | 'missing' | 'failed')[]) =>
+    feedsInWords(statuses.map((status) => ({ status })));
+
+  it('says what happened to each, and nothing about what did not happen', () => {
+    assert.equal(said('imported', 'imported', 'imported'), 'Feeds: 3 new');
+    assert.equal(said('unchanged', 'imported', 'missing'), 'Feeds: 1 new, 1 already up to date, 1 not there yet');
+    assert.equal(said('unchanged', 'failed', 'unchanged'), 'Feeds: 2 already up to date, 1 failed');
+  });
+});
+
 /**
  * Claiming the run.
  *
- * The claim is what stops two ticks both starting a scan, and the staleness
- * escape is what stops a killed process locking the job out forever. Both are
- * SQL conditions that cannot be checked by reading them.
+ * The claim is what stops two ticks both starting a scan, and letting go of one
+ * that was cut off is what stops a restart locking the job out. Both are SQL
+ * conditions that cannot be checked by reading them. What a night that was cut
+ * off does next is in resumeCheck.test.ts.
  */
 const DATABASE_URL = process.env.DATABASE_URL;
 
@@ -183,22 +195,15 @@ describe('claiming the nightly run', { skip: !DATABASE_URL && 'DATABASE_URL not 
   let query: typeof import('../src/db/pool.ts').query;
   let closePool: typeof import('../src/db/pool.ts').closePool;
   const JOB = 'tst-nightly';
-  const STALE_CLAIM_HOURS = 12;
-
-  /** The same statement the scheduler claims with. */
-  async function tryClaim(): Promise<boolean> {
-    const { rows } = await query<{ name: string }>(
-      `INSERT INTO scheduled_jobs (name, last_run_at, last_status, last_detail, updated_at)
-       VALUES ($1, now(), 'running', 'claimed', now())
-       ON CONFLICT (name) DO UPDATE
-         SET last_run_at = now(), last_status = 'running', last_detail = 'claimed', updated_at = now()
-         WHERE scheduled_jobs.last_status IS DISTINCT FROM 'running'
-            OR scheduled_jobs.last_run_at < now() - ($2::int * interval '1 hour')
-       RETURNING name`,
-      [JOB, STALE_CLAIM_HOURS],
+  const tryClaim = (night = '2026-01-15 03:00') => claim(JOB, night);
+  const goes = async () =>
+    (await query<{ goes: number }>('SELECT goes FROM scheduled_jobs WHERE name = $1', [JOB])).rows[0]!.goes;
+  /** Nobody has said they are working on it for this long. */
+  const silentFor = (minutes: number) =>
+    query(
+      `UPDATE scheduled_jobs SET last_status = 'running', updated_at = now() - make_interval(mins => $2) WHERE name = $1`,
+      [JOB, minutes],
     );
-    return rows.length > 0;
-  }
 
   before(async () => {
     ({ query, closePool } = await import('../src/db/pool.ts'));
@@ -220,23 +225,21 @@ describe('claiming the nightly run', { skip: !DATABASE_URL && 'DATABASE_URL not 
     assert.equal(await tryClaim(), true);
   });
 
-  it('takes over a claim abandoned by a killed process', async () => {
-    // Left 'running' with nothing running — a deploy or an OOM mid-scan.
-    // Without the staleness escape the job would never fire again, silently.
-    await query(
-      `UPDATE scheduled_jobs SET last_status = 'running', last_run_at = now() - interval '13 hours'
-       WHERE name = $1`,
-      [JOB],
-    );
+  it('takes over a claim abandoned by a killed process, and counts how often', async () => {
+    // Left 'running' with nothing running, by an update or by running out of
+    // memory. Without this the job would never fire again, silently.
+    assert.equal(await goes(), 1);
+    await silentFor(6);
     assert.equal(await tryClaim(), true);
+    assert.equal(await goes(), 2);
+    await silentFor(6);
+    assert.equal(await tryClaim('2026-01-16 03:00'), true);
+    assert.equal(await goes(), 1, 'the next night starts counting again');
   });
 
-  it('does not treat a long but live run as abandoned', async () => {
-    await query(
-      `UPDATE scheduled_jobs SET last_status = 'running', last_run_at = now() - interval '2 hours'
-       WHERE name = $1`,
-      [JOB],
-    );
+  it('does not treat one still being worked on as abandoned, however long it takes', async () => {
+    await query(`UPDATE scheduled_jobs SET last_run_at = now() - interval '2 hours' WHERE name = $1`, [JOB]);
+    await silentFor(2);
     assert.equal(await tryClaim(), false);
   });
 });

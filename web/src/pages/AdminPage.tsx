@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   api,
   ApiError,
@@ -8,19 +8,16 @@ import {
   type Competitor,
   type CompetitorVerification,
   type FeedIngestReport,
-  type FeedSourceListing,
-  type SchedulerStatus,
   type AlertSettings,
-  type CataloguesResponse,
-  type ScrapeHealthResponse,
   type SystemStatus,
   type TestUrlResult,
 } from '../api';
 import { CompetitorLogoUpload } from '../components/CompetitorLogoUpload';
 import { CompetitorLabel } from '../components/CompetitorLogo';
 import { ActivitySection, PeopleSection } from '../components/People';
-import { errorKindLabel } from '../errorKinds';
-import { Alert, Card, EmptyState, PriceAge, Stat, TableSkeleton, useToast } from '../components/ui';
+import { ERROR_KIND_COPY, errorKindLabel } from '../errorKinds';
+import { Alert, Card, EmptyState, NotLoaded, PriceAge, Stat, useToast } from '../components/ui';
+import { useLeaving, useLoaded, type Loaded } from '../loading';
 
 /**
  * Administration: the things you set up or check on, rather than the things you
@@ -34,33 +31,17 @@ import { Alert, Card, EmptyState, PriceAge, Stat, TableSkeleton, useToast } from
  */
 export function AdminPage() {
   const toast = useToast();
-  const [competitors, setCompetitors] = useState<Competitor[]>([]);
-  const [status, setStatus] = useState<SystemStatus | null>(null);
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState<string | null>(null);
+  const listed = useLoaded(api.competitors);
+  const status = useLoaded(api.systemStatus);
+  const competitors = listed.data?.competitors ?? [];
   /** Goes up whenever something here has been done that "Who did what" writes down. */
   const [version, setVersion] = useState(0);
   const somethingWasDone = useCallback(() => setVersion((current) => current + 1), []);
 
-  const load = useCallback(async () => {
-    try {
-      const [competitorList, systemStatus] = await Promise.all([
-        api.competitors(),
-        api.systemStatus(),
-      ]);
-      setCompetitors(competitorList.competitors);
-      setStatus(systemStatus);
-      setError(null);
-    } catch (err) {
-      setError(err instanceof ApiError ? err.message : 'Could not load admin data');
-    } finally {
-      setLoading(false);
-    }
-  }, []);
-
-  useEffect(() => {
-    void load();
-  }, [load]);
+  const reload = async () => {
+    somethingWasDone();
+    await Promise.all([listed.reload(), status.reload()]);
+  };
 
   return (
     <div className="page">
@@ -68,35 +49,16 @@ export function AdminPage() {
         Setup and housekeeping, for whoever looks after the app. Everyday work is on Check prices and All products.
       </p>
 
-      {error && (
-        <Alert tone="danger" title="Could not load admin data">
-          {error}
-        </Alert>
-      )}
-
       <PeopleSection onDone={somethingWasDone} />
       <ActivitySection version={version} />
 
-      <StartAfreshSection
-        onDone={() => {
-          somethingWasDone();
-          void load();
-        }}
-      />
+      <StartAfreshSection onDone={() => void reload()} />
 
-      <SystemStatusSection status={status} loading={loading} />
+      <SystemStatusSection {...status} />
       <ScrapeHealthSection />
       <CataloguesSection />
       <AlertSettingsSection toast={toast} onDone={somethingWasDone} />
-      <CompetitorsSection
-        competitors={competitors}
-        loading={loading}
-        onChange={async () => {
-          somethingWasDone();
-          await load();
-        }}
-        toast={toast}
-      />
+      <CompetitorsSection competitors={competitors} loaded={listed} onChange={reload} toast={toast} />
       <ScheduleSection toast={toast} onDone={somethingWasDone} />
       <FeedSourceSection toast={toast} onDone={somethingWasDone} />
       <VerificationSection competitors={competitors} toast={toast} />
@@ -122,12 +84,12 @@ export function AdminPage() {
  */
 function CompetitorsSection({
   competitors,
-  loading,
+  loaded,
   onChange,
   toast,
 }: {
   competitors: Competitor[];
-  loading: boolean;
+  loaded: Loaded<unknown>;
   onChange: () => Promise<void>;
   toast: (message: string, tone?: 'ok' | 'error' | 'info') => void;
 }) {
@@ -145,6 +107,7 @@ function CompetitorsSection({
       else toast('All logos already cached.', 'ok');
     } catch (err) {
       toast(err instanceof ApiError ? err.message : 'Logo fetch failed', 'error');
+      void onChange();
     } finally {
       setFetchingLogos(false);
     }
@@ -158,6 +121,7 @@ function CompetitorsSection({
       toast(`${competitor.display_name} logo removed.`, 'ok');
     } catch (err) {
       toast(err instanceof ApiError ? err.message : 'Could not remove logo', 'error');
+      void onChange();
     } finally {
       setBusyLogoSlug(null);
     }
@@ -167,20 +131,20 @@ function CompetitorsSection({
     try {
       await api.toggleCompetitor(competitor.slug, !competitor.enabled);
       toast(`${competitor.display_name} switched ${competitor.enabled ? 'off' : 'on'}.`, 'ok');
-      await onChange();
     } catch (err) {
       toast(err instanceof ApiError ? err.message : 'Could not update that competitor', 'error');
     }
+    await onChange();
   };
 
   const sync = async () => {
     try {
       const response = await api.syncCompetitors();
       toast(`Reloaded the settings of ${response.synced.length} competitors.`, 'ok');
-      await onChange();
     } catch (err) {
       toast(err instanceof ApiError ? err.message : 'Could not reload the settings', 'error');
     }
+    await onChange();
   };
 
   const withLogo = competitors.filter((competitor) => competitor.has_logo).length;
@@ -189,7 +153,7 @@ function CompetitorsSection({
     <Card
       title="Competitors"
       subtitle={
-        loading
+        !loaded.data
           ? 'Which ones are checked'
           : `${competitors.filter((competitor) => competitor.enabled).length} of ${competitors.length} are switched on. ` +
             `Switching one off hides its prices and stops checking it, and keeps what was recorded`
@@ -211,8 +175,8 @@ function CompetitorsSection({
       }
       bodyless
     >
-      {loading ? (
-        <TableSkeleton columns={6} />
+      {!loaded.data ? (
+        <NotLoaded error={loaded.error} columns={6} />
       ) : (
         <div className="table-wrap">
           <table className="table">
@@ -305,17 +269,11 @@ function CompetitorsSection({
 
 const RUN_OUTCOME: Record<string, string> = { completed: 'Finished', running: 'Still running', failed: 'Failed' };
 
-function SystemStatusSection({
-  status,
-  loading,
-}: {
-  status: SystemStatus | null;
-  loading: boolean;
-}) {
-  if (loading || !status) {
+function SystemStatusSection({ data: status, error }: Loaded<SystemStatus>) {
+  if (!status) {
     return (
-      <Card title="System status" subtitle="What the app is holding">
-        <TableSkeleton rows={3} />
+      <Card title="System status" subtitle="What the app is holding" bodyless>
+        <NotLoaded error={error} rows={3} />
       </Card>
     );
   }
@@ -432,21 +390,17 @@ function AlertSettingsSection({
   toast: (message: string, tone?: 'ok' | 'error' | 'info') => void;
   onDone: () => void;
 }) {
-  const [settings, setSettings] = useState<AlertSettings | null>(null);
+  const { data: saved, error } = useLoaded(api.alertSettings);
+  /** As they are on the page, once something has been changed there. */
+  const [changed, setChanged] = useState<AlertSettings | null>(null);
+  const settings = changed ?? saved;
   const [saving, setSaving] = useState(false);
-
-  useEffect(() => {
-    api
-      .alertSettings()
-      .then(setSettings)
-      .catch(() => undefined);
-  }, []);
 
   const save = async () => {
     if (!settings) return;
     setSaving(true);
     try {
-      setSettings(await api.saveAlertSettings(settings));
+      setChanged(await api.saveAlertSettings(settings));
       toast('Alert settings saved.', 'ok');
       onDone();
     } catch (err) {
@@ -457,7 +411,10 @@ function AlertSettingsSection({
   };
 
   const patch = (change: Partial<AlertSettings>) =>
-    setSettings((current) => (current ? { ...current, ...change } : current));
+    setChanged((current) => {
+      const now = current ?? saved;
+      return now && { ...now, ...change };
+    });
 
   return (
     <Card
@@ -475,9 +432,7 @@ function AlertSettingsSection({
       }
     >
       {!settings ? (
-        <p className="small muted" style={{ margin: 0 }}>
-          Loading…
-        </p>
+        <NotLoaded error={error} rows={2} columns={3} />
       ) : (
         <>
           <div className="filter-bar">
@@ -633,29 +588,18 @@ function ScheduleSection({
   toast: (message: string, tone?: 'ok' | 'error' | 'info') => void;
   onDone: () => void;
 }) {
-  const [status, setStatus] = useState<SchedulerStatus | null>(null);
+  const { data: status, error, reload } = useLoaded(api.schedule);
   const [busy, setBusy] = useState(false);
-
-  const load = useCallback(async () => {
-    try {
-      setStatus(await api.schedule());
-    } catch {
-      // A missing schedule is not worth a toast on page load.
-    }
-  }, []);
-
-  useEffect(() => {
-    void load();
-  }, [load]);
 
   const runNow = async () => {
     setBusy(true);
     try {
       const result = await api.runNightly();
       toast(`${result.feeds}. ${result.scan}.`, 'ok');
-      await load();
+      await reload();
     } catch (err) {
       toast(err instanceof ApiError ? err.message : 'Could not start the nightly job', 'error');
+      void reload();
     } finally {
       setBusy(false);
       onDone();
@@ -677,6 +621,8 @@ function ScheduleSection({
         </button>
       }
     >
+      {!status && <NotLoaded error={error} rows={2} columns={3} />}
+
       {status && !status.enabled && (
         <Alert tone="warn" title="Switched off: prices only change when somebody presses a button">
           It is switched on in the hosting settings, by setting <span className="mono">SCHEDULE_ENABLED</span> to{' '}
@@ -766,33 +712,25 @@ function FeedSourceSection({
   toast: (message: string, tone?: 'ok' | 'error' | 'info') => void;
   onDone: () => void;
 }) {
-  const [listing, setListing] = useState<FeedSourceListing | null>(null);
+  // Only when asked: each look signs in to the place the feeds are kept, and a server that is turning us away should
+  // not be tried every few seconds.
+  const { data: listing, error, reload } = useLoaded(api.feedSource, { once: true });
   const [report, setReport] = useState<FeedIngestReport | null>(null);
   const [busy, setBusy] = useState(false);
-
-  const load = useCallback(async () => {
-    try {
-      setListing(await api.feedSource());
-    } catch (err) {
-      toast(err instanceof ApiError ? err.message : 'Could not reach the feed location', 'error');
-    }
-  }, [toast]);
-
-  useEffect(() => {
-    void load();
-  }, [load]);
+  const left = useLeaving();
 
   const fetchNow = async (force: boolean) => {
     setBusy(true);
     try {
-      const result = await api.fetchFeeds(force);
+      const result = await api.fetchFeeds(left(), { force });
+      if (!result) return;
       setReport(result);
       const imported = result.outcomes.filter((row) => row.status === 'imported').length;
       toast(
         imported > 0 ? `Imported ${imported} feed(s).` : 'Nothing new to import.',
         imported > 0 ? 'ok' : 'info',
       );
-      await load();
+      await reload();
     } catch (err) {
       toast(err instanceof ApiError ? err.message : 'Could not collect the feeds', 'error');
     } finally {
@@ -826,7 +764,9 @@ function FeedSourceSection({
       subtitle={
         listing
           ? `${listing.protocol}://…${listing.directory} — ${listing.files.length} file(s) visible`
-          : 'Checking the feed location…'
+          : error
+            ? 'Collect the Google feeds from where they are delivered'
+            : 'Checking the feed location…'
       }
       actions={
         <>
@@ -856,6 +796,17 @@ function FeedSourceSection({
         as you like — a file already imported is recognised and skipped, so nothing is rewritten for
         no reason.
       </p>
+
+      {error && (
+        <>
+          <Alert tone="danger" title="The feed location couldn't be looked at">
+            {error}
+          </Alert>
+          <button type="button" className="btn btn--sm" style={{ marginTop: 'var(--sp-3)' }} onClick={() => void reload()}>
+            Look again
+          </button>
+        </>
+      )}
 
       {listing && listing.patterns.length === 0 && (
         <Alert tone="warn" title="No patterns set">
@@ -1196,23 +1147,7 @@ function VerificationSection({
  * not been read that far yet, or it has and they do not list it.
  */
 function CataloguesSection() {
-  const [report, setReport] = useState<CataloguesResponse | null>(null);
-  const [error, setError] = useState<string | null>(null);
-
-  useEffect(() => {
-    let cancelled = false;
-    api
-      .catalogues()
-      .then((response) => {
-        if (!cancelled) setReport(response);
-      })
-      .catch((err) => {
-        if (!cancelled) setError(err instanceof ApiError ? err.message : 'Try reloading the page.');
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, []);
+  const { data: report, error } = useLoaded(api.catalogues);
 
   // One that is switched off, and has never been read, has nothing to report.
   const rows = (report?.competitors ?? []).filter((row) => row.enabled || row.read > 0);
@@ -1225,16 +1160,8 @@ function CataloguesSection() {
       subtitle="How much of each competitor's range has been read, and how much of it we sell too"
       bodyless
     >
-      {error && (
-        <div style={{ padding: 'var(--sp-4) var(--sp-6)' }}>
-          <Alert tone="danger" title="Could not load these figures">
-            {error}
-          </Alert>
-        </div>
-      )}
-
-      {!report && !error ? (
-        <TableSkeleton columns={6} />
+      {!report ? (
+        <NotLoaded error={error} columns={6} />
       ) : rows.length === 0 ? (
         <EmptyState title="No competitors are switched on" />
       ) : (
@@ -1314,7 +1241,7 @@ function CataloguesSection() {
             <Alert tone="info" title="Until “Read so far” says complete, some of our products will say “Not checked yet”">
               Each check of every product carries on reading from where the last one stopped. Once a range is complete, a
               check reads the price again on every page that is also ours, any page they have added, and one in{' '}
-              {report?.refreshDays ?? 7} of the rest.
+              {report.refreshDays ?? 7} of the rest.
             </Alert>
           </div>
         </>
@@ -1325,31 +1252,8 @@ function CataloguesSection() {
 
 function ScrapeHealthSection() {
   const [days, setDays] = useState(7);
-  const [report, setReport] = useState<ScrapeHealthResponse | null>(null);
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState<string | null>(null);
-
-  useEffect(() => {
-    let cancelled = false;
-    setLoading(true);
-    api
-      .scrapeHealth(days)
-      .then((response) => {
-        if (!cancelled) {
-          setReport(response);
-          setError(null);
-        }
-      })
-      .catch((err) => {
-        if (!cancelled) setError(err instanceof ApiError ? err.message : 'Try reloading the page.');
-      })
-      .finally(() => {
-        if (!cancelled) setLoading(false);
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [days]);
+  const ask = useMemo(() => () => api.scrapeHealth(days), [days]);
+  const { data: report, error } = useLoaded(ask);
 
   /** Colour by how much of what we asked actually worked. */
   const rateTone = (pct: number | null): string => {
@@ -1381,16 +1285,8 @@ function ScrapeHealthSection() {
       }
       bodyless
     >
-      {error && (
-        <div style={{ padding: 'var(--sp-4) var(--sp-6)' }}>
-          <Alert tone="danger" title="Could not load these figures">
-            {error}
-          </Alert>
-        </div>
-      )}
-
-      {loading && !report ? (
-        <TableSkeleton columns={6} />
+      {!report ? (
+        <NotLoaded error={error} columns={6} />
       ) : rows.length === 0 ? (
         <EmptyState title="No competitors are switched on" />
       ) : (
@@ -1509,8 +1405,13 @@ function UrlTesterSection({ competitors }: { competitors: Competitor[] }) {
     try {
       setResult(await api.testUrl(slug, url));
     } catch (err) {
-      setError(err instanceof ApiError ? `${err.kind ?? 'error'}: ${err.message}` : 'Test failed');
-      if (err instanceof ApiError && err.diagnosis) setDiagnosis(err.diagnosis);
+      if (err instanceof ApiError) {
+        const what = err.kind && ERROR_KIND_COPY[err.kind];
+        setError(what ? `${what}. ${err.message}` : err.message);
+        setDiagnosis(err.diagnosis ?? null);
+      } else {
+        setError('Something went wrong.');
+      }
     } finally {
       setBusy(false);
     }
@@ -1680,11 +1581,11 @@ function StartAfreshSection({ onDone }: { onDone: () => void }) {
           `${result.runsRemoved.toLocaleString('en-GB')} checks. Ready for a fresh start.`,
         'ok',
       );
-      onDone();
     } catch (err) {
       toast(err instanceof ApiError ? err.message : 'Could not clear the checks', 'error');
     } finally {
       setBusy(false);
+      onDone();
     }
   };
 

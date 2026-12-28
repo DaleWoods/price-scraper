@@ -265,7 +265,7 @@ export function GuidePage() {
           <strong>System status</strong> says what the app holds and when prices were last read.{' '}
           <strong>Competitors</strong> switches each one on or off; only those switched on are checked or shown.{' '}
           <strong>Nightly job</strong> collects the feeds and checks every product each night, once it has been switched
-          on in the hosting settings.
+          on in the hosting settings. If the feeds can't be collected, everything is checked all the same.
           <br />
           <br />
           If a price you expected is missing, look at <strong>Competitor ranges</strong>, which shows how much of each
@@ -369,7 +369,7 @@ export function GuidePage() {
           read. It gives up if it was cut off more than a day ago, or a dozen times in a day. Press{' '}
           <strong>Check every product now</strong> again if so. A check you limited yourself on Check history is not
           carried on. If only the app's database is away for a while, a check waits for it and carries on from where it
-          was.
+          was, though it can take ten minutes to notice.
         </Term>
         <Term label="If their page has gone">
           If it is missing once, their price stays, and opening the product says that their page wasn't there at the last
@@ -421,16 +421,24 @@ export function GuidePage() {
           <br />
           <br />
           The app then says <strong>The app can't reach its database</strong>, with the steps for making a new one. On a
-          page you already had open, it says so along the bottom. Once that's done, make your own account with the app password, add everybody else again, collect the feeds
-          and check every product.
+          page you already had open, it says so along the bottom. Once that's done, make your own account with the app
+          password, add everybody else again, collect the feeds and check every product.
         </Alert>
         <Alert tone="info" title="“Can't reach the app” usually means it's starting up">
-          The page keeps trying, so there's no need to refresh it. If you already had a page open, it stays as it was and
-          carries on by itself. A button you pressed while the app was away has to be pressed again. The app restarts
-          when it is updated, and if it uses
-          more memory than the hosting plan allows, as happened on 17 November 2026. <strong>Admin → System status → Server memory</strong>{' '}
-          should say something like “512 MB — the app's working memory is capped at 275 MB”. If it says the app hasn't been
-          told its limit, report it.
+          The page keeps trying, so there's no need to refresh it. If you already had a page open, it stays as it was,
+          says so along the bottom, and carries on by itself once the app is back. Looking up a product or a list,
+          collecting the feeds and signing in are sent again by themselves too. For any other button, such as{' '}
+          <strong>Check every product now</strong>, look at whether it worked before you press it again: the page tells
+          you when it can't be sure.
+          <br />
+          <br />
+          If only one part of a page says <strong>This couldn't be loaded</strong>, it is asked for again every few
+          seconds. It never means that there is nothing there.
+          <br />
+          <br />
+          The app restarts when it is updated, and if it uses more memory than the hosting plan allows, as happened on 17
+          November 2026. <strong>Admin → System status → Server memory</strong> should say something like “512 MB — the
+          app's working memory is capped at 275 MB”. If it says the app hasn't been told its limit, report it.
         </Alert>
         <Alert tone="info" title="A competitor's own search pages are off limits">
           All of them ask for their search not to be used by software, and the app respects that. It finds products from

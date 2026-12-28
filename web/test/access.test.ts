@@ -62,8 +62,8 @@ describe('who started a check', () => {
 
 describe('why there is no app to show', () => {
   it('tells a missing database from an app that is starting or not answering', () => {
-    assert.deepEqual(troubleFrom(new ApiError('…', 503, 'starting')), { kind: 'starting' });
-    assert.deepEqual(troubleFrom(new ApiError('…', 503, 'database', undefined, 'Nothing answers at its address.')), {
+    assert.deepEqual(troubleFrom(new ApiError('…', 503, { kind: 'starting' })), { kind: 'starting' });
+    assert.deepEqual(troubleFrom(new ApiError('…', 503, { kind: 'database', reason: 'Nothing answers at its address.' })), {
       kind: 'database',
       reason: 'Nothing answers at its address.',
     });

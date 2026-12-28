@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { after, afterEach, before, beforeEach, describe, it } from 'node:test';
+import { quietly } from './helpers/databaseDoor.ts';
 import { startStandIn, standInConfig, type StandIn } from './helpers/standInCompetitor.ts';
 
 /**
@@ -14,6 +15,21 @@ import { startStandIn, standInConfig, type StandIn } from './helpers/standInComp
  */
 const DATABASE_URL = process.env.DATABASE_URL;
 process.env.SCRAPER_MIN_DELAY_MS = '0';
+
+/** The nightly job was due half an hour ago, whatever the time is now. */
+const DUE = new Date(Date.now() - 30 * 60_000);
+const NIGHT = `${DUE.toISOString().slice(0, 10)} ${DUE.toISOString().slice(11, 16)}`;
+Object.assign(process.env, {
+  SCHEDULE_AT: NIGHT.slice(11),
+  SCHEDULE_TIMEZONE: 'UTC',
+  // A feed server that is not there: the check has to go ahead without it.
+  FEED_FTP_PROTOCOL: 'ftp',
+  FEED_FTP_HOST: '127.0.0.1',
+  FEED_FTP_PORT: '1',
+  FEED_FTP_USER: 'tester',
+  FEED_FTP_PASSWORD: 'tester',
+  FEED_FTP_PATTERN_197: 'goldsmiths_*.csv',
+});
 
 describe('carrying on with a check a restart cut off', { skip: !DATABASE_URL && 'DATABASE_URL not set' }, () => {
   let runner: typeof import('../src/scraping/runner.ts');
@@ -208,5 +224,130 @@ describe('carrying on with a check a restart cut off', { skip: !DATABASE_URL && 
     await runner.markInterruptedRuns();
     assert.equal(await runner.resumeInterruptedCheck(), null);
     assert.equal(standIn.requests.length, 0);
+  });
+
+  it('closes a check that says it is running and that nothing is working on', async () => {
+    const id = await addProduct('priced', '7030000000011');
+    const leftOver = await check('lookup', 'running', 1);
+    const justBegun = await check('lookup', 'running', 0);
+    try {
+      const run = await runner.startRun({ mode: 'both', trigger: 'full' });
+      // It has been going for an hour, for all anybody can tell from the database.
+      await query(`UPDATE scrape_runs SET started_at = now() - interval '1 hour' WHERE id = $1`, [run.id]);
+      await runner.closeLeftOverRuns();
+      assert.equal((await untilFinished(run.id)).status, 'completed', 'one that is being worked on is left alone');
+
+      const { rows } = await query<{ status: string; error: string | null }>(
+        'SELECT status, error FROM scrape_runs WHERE id = ANY($1::bigint[]) ORDER BY id',
+        [[leftOver, justBegun]],
+      );
+      assert.deepEqual(rows, [
+        { status: 'failed', error: 'Stopped when the app lost touch with its database.' },
+        { status: 'running', error: null },
+      ]);
+    } finally {
+      await query('DELETE FROM scrape_runs WHERE id = ANY($1::bigint[])', [[leftOver, justBegun]]);
+      await query('DELETE FROM products WHERE id = $1', [id]);
+    }
+  });
+
+  it('closes a list the same way, and does not check a finished one again after a restart', async () => {
+    const lists = await import('../src/services/lookupBatch.ts');
+    const [over, going] = [await check('list', 'completed', 1), await check('list', 'running', 0)];
+    const list = async (status: string, runId: number | null, minutesAgo = 30) => {
+      const { rows } = await query<{ id: number }>(
+        `INSERT INTO lookup_batches (file_name, input_values, product_ids, status, run_id, created_at)
+         VALUES ('tst-resume.csv', '{x}', '{1}', $1, $2, now() - make_interval(mins => $3)) RETURNING id`,
+        [status, runId, minutesAgo],
+      );
+      return rows[0]!.id;
+    };
+    const statusOf = async (id: number) =>
+      (await query<{ status: string }>('SELECT status FROM lookup_batches WHERE id = $1', [id])).rows[0]!.status;
+    try {
+      const finished = await list('checking', over);
+      // Nobody had the page open when it finished, so it still said "checking".
+      await lists.resumeBatches();
+      assert.equal(await statusOf(finished), 'checking');
+      assert.equal(standIn.requests.length, 0);
+
+      const nobodys = await list('finding', null);
+      const deleted = await list('checking', null);
+      const checking = await list('checking', going);
+      const new_ = await list('finding', null, 1);
+      await lists.closeLeftOverLists();
+      assert.deepEqual(
+        [await statusOf(finished), await statusOf(nobodys), await statusOf(deleted), await statusOf(checking), await statusOf(new_)],
+        ['done', 'failed', 'done', 'checking', 'finding'],
+      );
+    } finally {
+      await query(`DELETE FROM lookup_batches WHERE file_name = 'tst-resume.csv'`);
+      await query('DELETE FROM scrape_runs WHERE id = ANY($1::bigint[])', [[over, going]]);
+    }
+  });
+
+  describe('a night that was cut off', () => {
+    let scheduler: typeof import('../src/scheduler.ts');
+    const ADDRESS = 'https://example.test/tst-resume-address';
+
+    before(async () => {
+      scheduler = await import('../src/scheduler.ts');
+      // An address of ours seen today, or the index of them would be read from our own sites.
+      await query(`INSERT INTO own_site_urls (url, fascia_code, sku, path_key, seen_at) VALUES ($1, '197', '1', 'x', now())`, [ADDRESS]);
+    });
+    after(async () => {
+      await query('DELETE FROM own_site_urls WHERE url = $1', [ADDRESS]);
+      await query('DELETE FROM scheduled_jobs WHERE name = $1', [scheduler.NIGHTLY_JOB]);
+    });
+
+    /** Tonight's job was begun, and nobody has said they are working on it for this many minutes. */
+    async function begun(minutesSilent: number, goes: number): Promise<void> {
+      await query('DELETE FROM scheduled_jobs WHERE name = $1', [scheduler.NIGHTLY_JOB]);
+      await query(
+        `INSERT INTO scheduled_jobs (name, last_run_at, last_status, last_detail, goes, updated_at)
+         VALUES ($1, now() - make_interval(mins => $2), 'running', $3, $4, now() - make_interval(mins => $2))`,
+        [scheduler.NIGHTLY_JOB, minutesSilent, `claimed ${NIGHT}`, goes],
+      );
+    }
+    const job = async () =>
+      (
+        await query<{ last_status: string; last_detail: string; goes: number }>(
+          'SELECT last_status, last_detail, goes FROM scheduled_jobs WHERE name = $1',
+          [scheduler.NIGHTLY_JOB],
+        )
+      ).rows[0]!;
+    const checks = async () =>
+      (await query<{ id: number }>(`SELECT id FROM scrape_runs WHERE trigger = 'scheduled'`)).rows.map((row) => row.id);
+
+    it('is begun again, and checks prices although the feeds cannot be reached', async () => {
+      await begun(6, 1);
+      await quietly(scheduler.tick);
+      const [id] = await checks();
+      assert.ok(id, 'the night was lost');
+      const { last_status: status, last_detail: detail, goes } = await job();
+      assert.deepEqual([status, goes], ['ok', 2]);
+      assert.match(detail, new RegExp(`^Feeds not collected: .*\\. Check #${id} started\\.$`));
+      await untilFinished(id);
+
+      await scheduler.tick();
+      assert.equal((await checks()).length, 1, 'once it is done, it is done for tonight');
+    });
+
+    it('is left alone while somebody is working on it', async () => {
+      await begun(2, 1);
+      await scheduler.tick();
+      assert.deepEqual(await checks(), []);
+      assert.equal((await job()).last_status, 'running');
+    });
+
+    it('is given up after three goes, and says so', async () => {
+      await begun(6, 3);
+      await scheduler.tick();
+      assert.deepEqual(await checks(), []);
+      assert.deepEqual([(await job()).last_status, (await job()).last_detail], [
+        'failed',
+        'The app restarted before this was finished. It runs again the next night.',
+      ]);
+    });
   });
 });

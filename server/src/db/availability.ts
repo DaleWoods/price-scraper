@@ -27,6 +27,26 @@ export function databaseIsReady(): void {
   current = { state: 'ready' };
 }
 
+/** Called when the app has been told to stop. Nothing more is begun: whoever asks is told to wait for the next copy of it. */
+export function appIsStopping(): void {
+  current = { state: 'starting' };
+}
+
+let setUpAgain: () => void = () => undefined;
+
+/** What to do if the database turns out to be a new, empty one. */
+export function ifEmptied(setUp: () => void): void {
+  setUpAgain = setUp;
+}
+
+/** Called when the database answers and has none of our tables, so every page would be an error. */
+export function databaseIsEmpty(): void {
+  if (current.state !== 'ready') return;
+  logger.warn('db', 'the database is an empty one; setting it up from nothing');
+  current = { state: 'starting' };
+  setUpAgain();
+}
+
 const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms).unref());
 
 /** Wait until the database answers, for as long as that takes. */
@@ -56,10 +76,11 @@ export async function reachDatabase(everyMs = 10_000): Promise<void> {
 /** Answer for the database until it can: every page asks something of it. */
 export function needsDatabase(_req: Request, res: Response, next: NextFunction): void {
   if (current.state === 'ready') next();
-  else if (current.state === 'unreachable') sayUnreachable(res, current.reason);
+  else if (current.state === 'unreachable') sayUnreachable(res, current.reason, true);
   else res.status(503).json({ error: 'The app is starting up. This takes a few seconds.', kind: 'starting' });
 }
 
-export function sayUnreachable(res: Response, reason: string): void {
-  res.status(503).json({ error: `The app cannot reach its database. ${reason}`, kind: 'database', reason });
+/** `nothingDone`: whoever asked was turned away before anything was done about it. */
+export function sayUnreachable(res: Response, reason: string, nothingDone: boolean): void {
+  res.status(503).json({ error: `The app cannot reach its database. ${reason}`, kind: 'database', reason, nothingDone });
 }

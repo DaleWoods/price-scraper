@@ -1,19 +1,16 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useMemo } from 'react';
 import {
   api,
-  ApiError,
   formatMoney,
   relativeTime,
   type BasisSplit,
-  type CoverageGapReport,
-  type Fascia,
-  type PositionAnalysis,
   type PositionBreakdown,
   type PositionTrendPoint,
-  type StockOpportunity,
 } from '../api';
 import { Alert, Card, EmptyState, Stat, TableSkeleton } from '../components/ui';
 import { EvidenceStrip } from '../components/EvidenceStrip';
+import { OurSiteField } from '../components/OurSite';
+import { useLoaded, useOurSites } from '../loading';
 import { STANDING_HELP, STANDING_WORDS } from '../standing';
 
 /**
@@ -220,57 +217,25 @@ function ProductCell({ name, sku, brand }: { name: string; sku: string; brand?: 
   );
 }
 
+async function figuresFor(site: string) {
+  const [analysis, gaps, soldOut] = await Promise.all([
+    api.position(site),
+    api.coverageGaps(site),
+    api.stockOpportunities(site),
+  ]);
+  return { analysis, gaps, soldOut };
+}
+
 export function PositionPage() {
-  const [fascias, setFascias] = useState<Fascia[]>([]);
-  const [fascia, setFascia] = useState('');
-  const [analysis, setAnalysis] = useState<PositionAnalysis | null>(null);
-  const [gaps, setGaps] = useState<CoverageGapReport | null>(null);
-  const [soldOut, setSoldOut] = useState<{ total: number; opportunities: StockOpportunity[] } | null>(null);
-  const [error, setError] = useState<string | null>(null);
-
-  useEffect(() => {
-    void (async () => {
-      try {
-        const { fascias: loaded } = await api.fascias();
-        setFascias(loaded);
-        setFascia((current) => current || loaded[0]?.code || '');
-      } catch {
-        setError('Could not load our sites. Try reloading the page.');
-      }
-    })();
-  }, []);
-
-  const load = useCallback(async (site: string, isCurrent: () => boolean) => {
-    setAnalysis(null);
-    setGaps(null);
-    setSoldOut(null);
-    setError(null);
-    try {
-      const [position, coverage, stock] = await Promise.all([
-        api.position(site),
-        api.coverageGaps(site),
-        api.stockOpportunities(site),
-      ]);
-      if (!isCurrent()) return;
-      setAnalysis(position);
-      setGaps(coverage);
-      setSoldOut(stock);
-    } catch (err) {
-      if (isCurrent()) setError(err instanceof ApiError ? err.message : 'Could not work out the figures');
-    }
-  }, []);
-
-  useEffect(() => {
-    if (!fascia) return;
-    let current = true;
-    void load(fascia, () => current);
-    return () => {
-      current = false;
-    };
-  }, [fascia, load]);
+  const ours = useOurSites();
+  const { site } = ours;
+  const ask = useMemo(() => (site ? () => figuresFor(site) : null), [site]);
+  const { data, error: notLoaded } = useLoaded(ask);
+  const { analysis = null, gaps = null, soldOut = null } = data ?? {};
+  const error = notLoaded ?? (site ? null : ours.error);
 
   const overall = analysis?.overall;
-  const loading = !analysis && !error;
+  const loading = !analysis;
   const percent = (count: number | undefined) =>
     overall && count != null ? `${share(count, overall.compared).toFixed(0)}%` : '—';
   const products = (count: number | undefined) =>
@@ -283,24 +248,15 @@ export function PositionPage() {
         product is compared with the cheapest competitor that has it in stock.
       </p>
 
-      <div className="row">
-        <label className="label" htmlFor="position-site">
-          Our site
-        </label>
-        <select id="position-site" className="select" value={fascia} onChange={(event) => setFascia(event.target.value)}>
-          {fascias.map((entry) => (
-            <option key={entry.code} value={entry.code}>
-              {entry.name}
-            </option>
-          ))}
-        </select>
+      <div className="filter-bar">
+        <OurSiteField {...ours} />
       </div>
 
-      <EvidenceStrip fascia={fascia} />
+      <EvidenceStrip fascia={site} />
 
       {error && (
         <Alert tone="danger" title="Could not work out the figures">
-          {error}
+          {error} Trying again…
         </Alert>
       )}
 

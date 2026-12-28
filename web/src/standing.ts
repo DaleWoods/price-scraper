@@ -33,7 +33,7 @@ export const STANDING_HELP: Record<LookupStanding, string> = {
   not_sold: 'Looked for at every competitor. None of them lists the same barcode or reference.',
   not_checked: 'Not looked for at every competitor yet.',
   checking: 'At least one competitor has not answered yet.',
-  could_not_check: "At least one competitor didn't answer, so we can't say whether they sell it.",
+  could_not_check: "We couldn't check at least one competitor, so we can't say whether they sell it.",
 };
 
 /** The order things are listed in, wherever they are listed. */

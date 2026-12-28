@@ -1,8 +1,9 @@
-import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
+import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { emailWith, linkFor } from '../access';
-import { api, ApiError, formatDateTime, relativeTime, type ActivityLine, type ListedPerson, type Person } from '../api';
+import { api, ApiError, formatDateTime, relativeTime, type ListedPerson, type Person } from '../api';
+import { useLoaded } from '../loading';
 import { useSession } from '../session';
-import { Alert, Card, EmptyState, TableSkeleton, useToast } from './ui';
+import { Alert, Card, EmptyState, NotLoaded, useToast } from './ui';
 
 interface MadeLink {
   person: Person;
@@ -18,25 +19,14 @@ interface MadeLink {
 export function PeopleSection({ onDone }: { onDone: () => void }) {
   const toast = useToast();
   const { person: me } = useSession();
-  const [people, setPeople] = useState<ListedPerson[] | null>(null);
+  // With nobody signed in there is nobody to list.
+  const { data, error: notLoaded, reload } = useLoaded(me ? api.people : null);
+  const people = data?.people ?? null;
   const [error, setError] = useState<string | null>(null);
   const [form, setForm] = useState({ name: '', email: '', isAdmin: false });
   const [adding, setAdding] = useState(false);
   const [busyId, setBusyId] = useState<number | null>(null);
   const [link, setLink] = useState<MadeLink | null>(null);
-
-  const load = useCallback(async () => {
-    try {
-      setPeople((await api.people()).people);
-      setError(null);
-    } catch (err) {
-      setError(err instanceof ApiError ? err.message : 'Could not load who can use the app.');
-    }
-  }, []);
-
-  useEffect(() => {
-    void load();
-  }, [load]);
 
   const showLink = (
     made: { person: Person; link: { token: string; expiresAt: string } },
@@ -56,13 +46,20 @@ export function PeopleSection({ onDone }: { onDone: () => void }) {
     try {
       showLink(await api.addPerson(form), { from: 'form', replaces: false });
       setForm({ name: '', email: '', isAdmin: false });
-      await load();
-      onDone();
     } catch (err) {
-      setError(err instanceof ApiError ? err.message : 'Could not add them.');
+      setError(
+        err instanceof ApiError && err.lost
+          ? "The app didn't answer. If they're on the list below, they were added: press New link beside their name " +
+              "to get their link. If they aren't, press Add person again."
+          : err instanceof ApiError
+            ? err.message
+            : 'Could not add them.',
+      );
     } finally {
       setAdding(false);
     }
+    void reload();
+    onDone();
   };
 
   /** One change to one person, then the list as it stands after it. */
@@ -74,7 +71,7 @@ export function PeopleSection({ onDone }: { onDone: () => void }) {
       toast(err instanceof ApiError ? err.message : 'That did not work. Try again in a moment.', 'error');
     } finally {
       setBusyId(null);
-      await load();
+      void reload();
       onDone();
     }
   };
@@ -183,7 +180,7 @@ export function PeopleSection({ onDone }: { onDone: () => void }) {
       </div>
 
       {!people ? (
-        !error && <TableSkeleton rows={2} columns={4} />
+        <NotLoaded error={notLoaded} rows={2} columns={4} />
       ) : (
         <ul className="people">
           {people.map((person) => (
@@ -312,18 +309,12 @@ function LinkToSend({ link, onDone }: { link: MadeLink; onDone: () => void }) {
 
 /** What people did that anybody might later ask about. `version` changes when there may be more of it. */
 export function ActivitySection({ version }: { version: number }) {
-  const [lines, setLines] = useState<ActivityLine[] | null>(null);
-  const [error, setError] = useState<string | null>(null);
+  const { data, error, reload } = useLoaded(api.activity);
+  const lines = data?.activity ?? null;
 
   useEffect(() => {
-    api
-      .activity()
-      .then((response) => {
-        setLines(response.activity);
-        setError(null);
-      })
-      .catch((err) => setError(err instanceof ApiError ? err.message : 'Could not load this.'));
-  }, [version]);
+    if (version > 0) void reload();
+  }, [version, reload]);
 
   return (
     <Card
@@ -331,12 +322,8 @@ export function ActivitySection({ version }: { version: number }) {
       subtitle="The last 50: things deleted, settings changed, feeds loaded, full checks started, and people added or removed"
       bodyless
     >
-      {error ? (
-        <div className="card__body">
-          <Alert tone="danger">{error}</Alert>
-        </div>
-      ) : !lines ? (
-        <TableSkeleton rows={3} columns={3} />
+      {!lines ? (
+        <NotLoaded error={error} rows={3} columns={3} />
       ) : lines.length === 0 ? (
         <EmptyState title="Nothing yet" />
       ) : (

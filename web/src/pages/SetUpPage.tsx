@@ -30,7 +30,9 @@ export function SetUpPage({
       await api.setUp(form);
       await onSignedIn();
     } catch (err) {
-      setError(err instanceof ApiError ? err.message : 'The app did not answer. Try again in a moment.');
+      // If it was done after all, the page for signing in takes the place of this one.
+      const answered = err instanceof ApiError && !err.lost;
+      setError(answered ? err.message : "The app didn't answer. Press the button again in a moment.");
       setBusy(false);
     }
   };

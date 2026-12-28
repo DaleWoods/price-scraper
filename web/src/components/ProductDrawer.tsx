@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import {
   api,
@@ -8,15 +8,15 @@ import {
   relativeTime,
   type ComparisonRow,
   type CoverageEntry,
-  type ProductHistoryEntry,
 } from '../api';
+import { useLoaded } from '../loading';
 import type { PriceLine } from '../priceLine';
 import { useIsAdmin } from '../session';
 import { CompetitorLabel } from './CompetitorLogo';
 import { PriceHistoryChart } from './PriceHistoryChart';
 import { OurPrice, TheirPrice, WhereWeStand } from './prices';
 import { ProductImage } from './ProductImage';
-import { Card, EmptyState, useToast } from './ui';
+import { Alert, Card, EmptyState, NotLoaded, useToast } from './ui';
 
 /** Check one product live at every competitor, then show its result. */
 export function useCheckNow() {
@@ -35,6 +35,21 @@ export function useCheckNow() {
     }
   };
   return { checking, checkNow };
+}
+
+/**
+ * The product whose panel is open, as the table last had it.
+ *
+ * The table is read again while a check runs, and may no longer have it: it has
+ * just been found, and the table is of those that have not. Whoever is reading
+ * the panel is not done with it, so it stays open until they close it.
+ */
+export function useOpenProduct(rows: ComparisonRow[] | undefined) {
+  const [opened, setOpened] = useState<ComparisonRow | null>(null);
+  const find = (id: number) => rows?.find((row) => row.product.id === id);
+  const latest = opened && (find(opened.product.id) ?? opened);
+  useEffect(() => setOpened(latest), [latest]);
+  return { opened: latest, open: (id: number) => setOpened(find(id) ?? null), close: () => setOpened(null) };
 }
 
 /** Shown wherever there would be competitors, when none of them is switched on. */
@@ -67,22 +82,16 @@ export function ProductDrawer({
   const toast = useToast();
   const isAdmin = useIsAdmin();
   const [removing, setRemoving] = useState<number | null>(null);
-  const [history, setHistory] = useState<ProductHistoryEntry[]>([]);
-  const [coverage, setCoverage] = useState<CoverageEntry[] | null>(null);
   const { product } = row;
 
-  const load = useCallback(async () => {
-    const [seen, answers] = await Promise.all([
-      api.productHistory(product.id).catch(() => ({ observations: [] })),
-      api.productCoverage(product.id).catch(() => ({ competitors: [] })),
-    ]);
-    setHistory(seen.observations);
-    setCoverage(answers.competitors);
-  }, [product.id]);
-
-  useEffect(() => {
-    void load();
-  }, [load]);
+  // Asked again whenever the row has been read again, as it is during a check: the two must not disagree.
+  const askPast = useMemo(() => () => api.productHistory(row.product.id), [row]);
+  const askAnswers = useMemo(() => () => api.productCoverage(row.product.id), [row]);
+  const past = useLoaded(askPast, { keep: true });
+  const answers = useLoaded(askAnswers, { keep: true });
+  const history = past.data?.observations ?? [];
+  const coverage = answers.data?.competitors ?? null;
+  const reload = () => Promise.all([past.reload(), answers.reload(), onChanged()]);
 
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
@@ -108,10 +117,11 @@ export function ProductDrawer({
     setRemoving(entry.competitorId);
     try {
       await api.removeCompetitorPrice(product.id, entry.competitorId);
+      await reload();
       toast(`Removed ${entry.competitorName}'s price.`, 'ok');
-      await Promise.all([load(), onChanged()]);
     } catch (err) {
       toast(err instanceof ApiError ? err.message : 'Could not remove that price', 'error');
+      void reload();
     } finally {
       setRemoving(null);
     }
@@ -126,6 +136,7 @@ export function ProductDrawer({
       await onChanged();
     } catch (err) {
       toast(err instanceof ApiError ? err.message : 'Could not delete that product', 'error');
+      void onChanged();
     }
   };
 
@@ -189,9 +200,7 @@ export function ProductDrawer({
 
           <Card title="Each competitor" subtitle="What they charge, or why there is no price" bodyless>
             {!coverage ? (
-              <div className="row muted" style={{ padding: 'var(--sp-4)' }}>
-                <span className="spinner" /> Loading…
-              </div>
+              <NotLoaded error={answers.error} rows={3} columns={3} />
             ) : coverage.length === 0 ? (
               <NoCompetitorsOn />
             ) : (
@@ -229,6 +238,12 @@ export function ProductDrawer({
               </ul>
             )}
           </Card>
+
+          {past.error && (
+            <Alert tone="danger" title="The prices read before couldn't be loaded">
+              {past.error} Trying again…
+            </Alert>
+          )}
 
           {history.length > 0 && (
             <Card

@@ -30,17 +30,16 @@ export interface IngestReport {
   outcomes: FascialIngestOutcome[];
 }
 
-/** Has this exact file already been imported for this fascia? */
-async function alreadyImported(fasciaCode: string, signature: string): Promise<boolean> {
-  const { rows } = await query<{ exists: boolean }>(
-    `SELECT TRUE AS exists
+/** Every file already imported, to be told apart from a new one: which site it was for, and which file. */
+async function alreadyImported(): Promise<(fasciaCode: string, signature: string) => boolean> {
+  const { rows } = await query<{ code: string; source_signature: string }>(
+    `SELECT f.code, fi.source_signature
      FROM feed_imports fi
      JOIN fascias f ON f.id = fi.fascia_id
-     WHERE f.code = $1 AND fi.source_signature = $2
-     LIMIT 1`,
-    [fasciaCode, signature],
+     WHERE fi.source_signature IS NOT NULL`,
   );
-  return rows.length > 0;
+  const held = new Set(rows.map((row) => `${row.code} ${row.source_signature}`));
+  return (fasciaCode, signature) => held.has(`${fasciaCode} ${signature}`);
 }
 
 /**
@@ -138,6 +137,7 @@ export async function ingestFeedsFromSource(
     progress.find((item) => item.fasciaCode === fasciaCode) ?? ({} as FeedProgressItem);
 
   // A file already imported is not even downloaded.
+  const skip = options.force ? undefined : await alreadyImported();
   const fetched = await fetchNewestFeeds(patterns, {
     onFile: (fasciaCode, file) => {
       const item = itemFor(fasciaCode);
@@ -149,7 +149,7 @@ export async function ingestFeedsFromSource(
       const item = itemFor(fasciaCode);
       item.downloadedBytes = bytes;
     },
-    skip: options.force ? undefined : (fasciaCode, signature) => alreadyImported(fasciaCode, signature),
+    skip,
   });
   const outcomes: FascialIngestOutcome[] = [];
 
@@ -176,7 +176,7 @@ export async function ingestFeedsFromSource(
         fasciaCode: entry.fasciaCode,
         pattern: entry.pattern,
         filename: null,
-        status: 'missing',
+        status: entry.notThere ? 'missing' : 'failed',
         message: entry.error ?? 'No file found',
         result: null,
       });

@@ -1,5 +1,6 @@
 import { Router } from 'express';
-import { query } from '../db/pool.js';
+import { LONG_MS, query } from '../db/pool.js';
+import { refuse } from '../middleware/refuse.js';
 import { nameOf, record } from '../services/activity.js';
 import { resolveProducts } from '../services/productLookup.js';
 import { getActiveRunId, startRun, type RunMode } from '../scraping/runner.js';
@@ -41,7 +42,7 @@ runsRouter.get('/:id/progress', (req, res) => {
 });
 
 /** Manual "run now" trigger — MVP has no scheduler. */
-runsRouter.post('/', async (req, res) => {
+runsRouter.post('/', async (req, res, next) => {
   try {
     const mode = (req.body?.mode ?? 'both') as RunMode;
     if (!['prices', 'discover', 'both'].includes(mode)) {
@@ -150,7 +151,7 @@ runsRouter.post('/', async (req, res) => {
     if (everything) await record(req, `Started a check of every product (check #${run.id})`);
     res.status(202).json({ run, ...(unresolvedSkus.length > 0 ? { unresolvedSkus } : {}) });
   } catch (err) {
-    res.status(409).json({ error: (err as Error).message });
+    refuse(err, res, next, 409);
   }
 });
 
@@ -189,7 +190,7 @@ runsRouter.get('/:id', async (req, res, next) => {
  * so clearing out noisy runs never destroys price history. A run still in
  * flight is refused rather than pulled out from under the runner.
  */
-runsRouter.delete('/:id', async (req, res) => {
+runsRouter.delete('/:id', async (req, res, next) => {
   try {
     const id = Number.parseInt(req.params.id ?? '', 10);
     if (!Number.isFinite(id)) {
@@ -217,12 +218,12 @@ runsRouter.delete('/:id', async (req, res) => {
     await record(req, `Deleted check #${rows[0].id}`);
     res.json({ deleted: rows[0].id, observationsKept: rows[0].observations });
   } catch (err) {
-    res.status(400).json({ error: (err as Error).message });
+    refuse(err, res, next);
   }
 });
 
 /** Clear every run that is not still going. Price observations are untouched. */
-runsRouter.delete('/', async (req, res) => {
+runsRouter.delete('/', async (req, res, next) => {
   try {
     const activeId = getActiveRunId();
     const { rows } = await query<{ id: number }>(
@@ -230,11 +231,12 @@ runsRouter.delete('/', async (req, res) => {
        WHERE status <> 'running' AND ($1::bigint IS NULL OR id <> $1)
        RETURNING id`,
       [activeId],
+      LONG_MS,
     );
     await record(req, `Deleted ${rows.length.toLocaleString('en-GB')} finished check${rows.length === 1 ? '' : 's'}`);
     res.json({ deleted: rows.length, skippedRunning: activeId !== null });
   } catch (err) {
-    res.status(400).json({ error: (err as Error).message });
+    refuse(err, res, next);
   }
 });
 

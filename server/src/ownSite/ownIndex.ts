@@ -60,14 +60,28 @@ export async function ensureOwnIndex(): Promise<void> {
   await refreshing;
 }
 
-/** Our SKUs whose address contains this reference, the site asked for first. */
+/**
+ * Our SKUs whose address contains this reference, the site asked for first.
+ *
+ * Looked for in the index as it stands. Only a reference that is not in it waits
+ * for one more than a day old to be rebuilt, which takes minutes.
+ */
 export async function skusForReference(
   reference: string,
   preferredFasciaCode?: string | null,
 ): Promise<{ sku: string; fasciaCode: string }[]> {
   const key = refKey(reference);
   if (key.length < 5) return [];
+  const known = await inTheIndex(key, preferredFasciaCode);
+  if (known.length > 0) return known;
   await ensureOwnIndex();
+  return inTheIndex(key, preferredFasciaCode);
+}
+
+async function inTheIndex(
+  key: string,
+  preferredFasciaCode?: string | null,
+): Promise<{ sku: string; fasciaCode: string }[]> {
   const { rows } = await query<{ sku: string; fascia_code: string }>(
     `SELECT sku, fascia_code FROM own_site_urls
      WHERE strpos(path_key, $1) > 0

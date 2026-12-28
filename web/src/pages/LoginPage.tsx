@@ -6,11 +6,14 @@ import { Alert } from '../components/ui';
 
 export function LoginPage({
   onSignedIn,
+  accountMade,
   lockedOut,
   notChangedYet,
   onLockedOut,
 }: {
   onSignedIn: () => Promise<void>;
+  /** The app password was used a moment ago, perhaps from here: the answer may have been lost on its way. */
+  accountMade: boolean;
   /** An Admin has said they cannot get in, and the app password would not let them in as it is. */
   lockedOut: boolean;
   /** They have said so again, and it is still the one that has been used. */
@@ -30,7 +33,7 @@ export function LoginPage({
       await api.login(email, password);
       await onSignedIn();
     } catch (err) {
-      setError(err instanceof ApiError ? err.message : 'The app did not answer. Try again in a moment.');
+      setError(err instanceof ApiError ? err.message : "The app didn't answer. Try again in a moment.");
       setBusy(false);
     }
   };
@@ -38,6 +41,11 @@ export function LoginPage({
   return (
     <SignInFrame title="Sign in">
       <form className="login__form" onSubmit={submit}>
+        {accountMade && (
+          <Alert tone="info" title="The app password has just been used">
+            If that was you, it worked: sign in with the email address and the new password you typed.
+          </Alert>
+        )}
         {error && <Alert tone="danger">{error}</Alert>}
         <div className="field">
           <label className="label" htmlFor="email">

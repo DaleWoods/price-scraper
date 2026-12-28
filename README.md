@@ -127,7 +127,7 @@ one npm workspace repo, deployed as a single Docker image.
 ├── competitors/                    # One JSON file per competitor — config, not code
 │   ├── ernest-jones.json           #   five are verified against the live sites;
 │   └── … 10 more                   #   each file's _notes says what was found
-├── migrations/                     # Plain SQL, applied in order on boot (001…033)
+├── migrations/                     # Plain SQL, applied in order on boot (001…035)
 ├── docs/
 │   ├── competitor-verification.md  #   Per-competitor evidence record and procedure
 │   ├── competitor-data-sources-brief.md
@@ -360,9 +360,11 @@ tested together.
 
 ### Migrations run on boot
 
-`src/index.ts` applies pending migrations before the server listens, tracked in
-`schema_migrations`, so re-running is a no-op and a normal deploy needs no
-release step.
+`src/index.ts` listens first, so that there is a page to say so when the database
+cannot be reached, and applies pending migrations before anybody is let in. They
+are tracked in `schema_migrations`, so re-running is a no-op and a normal deploy
+needs no release step. One that fails stops the app, and Render keeps the version
+before it. One that only lost its database is begun again.
 
 ---
 
@@ -412,6 +414,11 @@ npm run typecheck    # Typecheck both workspaces
 > `npm test` runs the server suite with `--test-concurrency=1`. Every
 > database-backed test shares one database, and two share a single row, so
 > concurrent files corrupt each other's fixtures. Do not remove that flag.
+>
+> The web suite draws the real pages in a pretend browser (`happy-dom`), with a
+> made-up server and a clock that can be hurried along: see `openApp` in
+> `web/test/helpers/app.ts`. It does no layout, so anything about where things
+> are on the screen still has to be looked at in a real one.
 
 ---
 

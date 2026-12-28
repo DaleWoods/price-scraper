@@ -1,6 +1,7 @@
 import { Router } from 'express';
 import multer from 'multer';
-import { query } from '../db/pool.js';
+import { LONG_MS, query } from '../db/pool.js';
+import { refuse } from '../middleware/refuse.js';
 import { importFeed } from '../import/feedImport.js';
 import { webAddress } from '../lib/webAddress.js';
 import { looksLikeGtin } from '../matching/identifiers.js';
@@ -85,7 +86,7 @@ productsRouter.get('/facets', async (_req, res, next) => {
  * feed export. Such a product is marked `manual` so a later feed import does
  * not delist it for being absent from the file.
  */
-productsRouter.post('/', async (req, res) => {
+productsRouter.post('/', async (req, res, next) => {
   try {
     const body = req.body ?? {};
     const text = (value: unknown) => (typeof value === 'string' ? value.trim() : '');
@@ -180,7 +181,7 @@ productsRouter.post('/', async (req, res) => {
     await record(req, `Added ${internalSku} by hand: ${productName}`);
     res.status(201).json({ productId, internalSku });
   } catch (err) {
-    res.status(400).json({ error: (err as Error).message });
+    refuse(err, res, next);
   }
 });
 
@@ -192,7 +193,7 @@ productsRouter.post('/', async (req, res) => {
  * different matter: it is how test data gets cleared out, and the confirmation
  * says what goes with it.
  */
-productsRouter.delete('/:id', async (req, res) => {
+productsRouter.delete('/:id', async (req, res, next) => {
   try {
     const id = Number.parseInt(req.params.id ?? '', 10);
     if (!Number.isFinite(id)) {
@@ -216,7 +217,7 @@ productsRouter.delete('/:id', async (req, res) => {
     await record(req, `Deleted ${rows[0].internal_sku}: ${rows[0].product_name}`);
     res.json({ deleted: rows[0].internal_sku, observationsRemoved: rows[0].observations });
   } catch (err) {
-    res.status(400).json({ error: (err as Error).message });
+    refuse(err, res, next);
   }
 });
 
@@ -226,13 +227,13 @@ productsRouter.delete('/:id', async (req, res) => {
  * The "start from scratch" button. Competitors, their logos and the cached
  * sitemap URLs are all kept: none of those came from a feed.
  */
-productsRouter.delete('/', async (req, res) => {
+productsRouter.delete('/', async (req, res, next) => {
   try {
-    const { rows } = await query<{ id: number }>('DELETE FROM products RETURNING id');
+    const { rows } = await query<{ id: number }>('DELETE FROM products RETURNING id', [], LONG_MS);
     await record(req, `Deleted every product (${rows.length.toLocaleString('en-GB')})`);
     res.json({ deleted: rows.length });
   } catch (err) {
-    res.status(400).json({ error: (err as Error).message });
+    refuse(err, res, next);
   }
 });
 
@@ -243,7 +244,7 @@ productsRouter.delete('/', async (req, res) => {
  * the single source for both — replacing the separate catalogue price column
  * and the SAP loadsheet.
  */
-productsRouter.post('/import-feed', upload.single('file'), async (req, res) => {
+productsRouter.post('/import-feed', upload.single('file'), async (req, res, next) => {
   try {
     if (!req.file) {
       res.status(400).json({ error: 'No file uploaded. Attach the feed as "file".' });
@@ -258,7 +259,7 @@ productsRouter.post('/import-feed', upload.single('file'), async (req, res) => {
     await record(req, `Loaded a feed for ${imported.fascia.name}: ${req.file.originalname}`);
     res.json(imported);
   } catch (err) {
-    res.status(400).json({ error: (err as Error).message });
+    refuse(err, res, next);
   }
 });
 

@@ -1,6 +1,32 @@
 import { useEffect, useRef, useState } from 'react';
-import { api, type RunProgress, type RunProgressCompetitor } from '../api';
+import { api, ApiError, type RunProgress, type RunProgressCompetitor } from '../api';
 import { describeProgress, duration, fractionDone, secondsLeft, workOf } from '../runProgress';
+import { useToast } from './ui';
+
+/**
+ * Starts a check of every product. It cannot be pressed again while it is being
+ * started, which takes a while when the app itself is only just starting.
+ */
+export function CheckEverything({ className = 'btn', onStarted }: { className?: string; onStarted: () => void }) {
+  const toast = useToast();
+  const [starting, setStarting] = useState(false);
+  const start = async () => {
+    setStarting(true);
+    try {
+      await api.startRun({ mode: 'both' });
+    } catch (err) {
+      toast(err instanceof ApiError ? err.message : 'Could not start the check', 'error');
+    }
+    setStarting(false);
+    // It may be going even so: started by somebody else, or by a press whose answer was lost.
+    onStarted();
+  };
+  return (
+    <button type="button" className={className} disabled={starting} onClick={() => void start()}>
+      {starting ? 'Starting…' : 'Check every product now'}
+    </button>
+  );
+}
 
 /** Live progress of a check of every product, or of a list, competitor by competitor. */
 export function RunProgressPanel({
@@ -19,6 +45,12 @@ export function RunProgressPanel({
   const [running, setRunning] = useState(false);
   const wasRunning = useRef(false);
   const ticks = useRef(0);
+  // The one from the latest drawing, which knows what has been chosen on the page since. Following the check with
+  // the first one put the table back to no filters every half minute, under menus that still showed them.
+  const changed = useRef(onChange);
+  useEffect(() => {
+    changed.current = onChange;
+  });
 
   useEffect(() => {
     let cancelled = false;
@@ -31,8 +63,8 @@ export function RunProgressPanel({
         setRunning(next.running);
         ticks.current += 1;
         // Fresh results every half minute while it works, and once at the end.
-        if (next.running && ticks.current % 10 === 0) onChange?.();
-        if (wasRunning.current && !next.running) onChange?.();
+        if (next.running && ticks.current % 10 === 0) changed.current?.();
+        if (wasRunning.current && !next.running) changed.current?.();
         wasRunning.current = next.running;
         timer = window.setTimeout(look, next.running ? 3000 : 15000);
       } catch {

@@ -562,12 +562,14 @@ for problems that have actually happened, with the real numbers.
   takes hours; writing the timestamp on completion would leave every tick in
   between seeing a job that had not run and starting another one. The claim is
   a conditional UPDATE, so two ticks cannot both win.
-- **A claim expires after 12 hours, and that escape hatch is load-bearing.**
-  Without it the claim is a one-way door: a process killed mid-scan — a deploy,
-  an OOM, a platform restart — leaves the row saying 'running' with nothing
-  running, and the nightly job never fires again. Completely silently, which is
-  the worst kind. There is a test for the abandoned case and one for a long but
-  genuinely live run.
+- **A night that was cut off is taken over after five minutes, up to three
+  times.** While the job is being worked on, `tick` writes that down every
+  minute (`scheduled_jobs.updated_at`). A claim nobody has signed for in five
+  minutes belongs to an app that was restarted, and the next tick begins the
+  night again; after three goes (`goes`) it is given up until tomorrow, so that
+  a job which brings the app down cannot do so till morning. It used to wait
+  twelve hours, which was longer than the catch-up window: a restart at five
+  past three lost the night, and Admin said "running" until the afternoon.
 - **The nightly job scans even if the feed import failed.** A stale catalogue is
   a much smaller problem than a night with no competitor prices at all, and
   yesterday's products are still broadly the right ones.
@@ -988,8 +990,41 @@ for problems that have actually happened, with the real numbers.
   database three seconds: Render counts five as a failure, and restarts the app
   after a minute of them (render.com/docs/health-checks, read 27 December 2026). A
   migration that fails still stops the app, so that Render keeps the version
-  before it. What the last restart cut off is tidied up before anybody is let in,
-  or a check started in that second is marked as stopped while it is running.
+  before it; one that loses its database part-way is begun again. What the last
+  restart cut off is tidied up before anybody is let in, or a check started in
+  that second is marked as stopped while it is running. A database that answers
+  with none of our tables in it, as a new one does, is set up from nothing
+  without a restart: the health check notices. Whatever is added to `start()` in
+  index.ts has to wait for the database as well: a question asked only for the
+  log once stopped the app. `startingUp.test.ts` starts the real app and takes
+  its database away at four moments. On 28 December 2026 it was tried at each of
+  the 169 questions a new database is asked.
+- **Every question to the database has a time limit** (`db/pool.ts`): one minute
+  for a page, ten for work in the background and for clearing whole tables. A
+  database can stop answering without hanging up. With no limit, each question
+  asked meanwhile held on to one of the ten connections for ever, and the app was
+  still cut off after the database was working again. Give a limit to anything
+  asked of a client directly, and three seconds to the health check. So a check
+  can stand still for up to ten minutes before it notices, and then carries on.
+- **What says it is running while nothing is working on it is closed every two
+  minutes** (`closeLeftOverRuns`, `closeLeftOverLists`). A check is written down
+  and the app never hears so, or ends and that cannot be written down. It goes by
+  what this copy of the app is working on, and leaves anything under five minutes
+  old alone: while an update goes live, the copy before it is still running, with
+  checks of its own.
+- **Stopping is told to whoever is being answered.** On SIGTERM nothing new is
+  begun, what is under way gets five seconds, and both waits have an end: a
+  question to a silent database never finishes, and Render kills the app after
+  thirty seconds.
+- **A new column that points at another table needs an index in the same
+  migration.** PostgreSQL does not make one, and deleting then reads the whole
+  pointing table once for every row deleted. With 964,800 prices on a development
+  machine (28 December 2026), deleting 200 matches took 43 seconds without the
+  indexes in migration 034 and under one with them; 1,600 took seven.
+- **In a route, `next(err)` or `refuse(err, …)`, never a 400 or 500 of its own.**
+  What is wrong with the app or its database is said in one place, the error
+  handler in app.ts, with a `kind` the page goes by. Routes that answered for
+  themselves showed a database that was away as "that file could not be read".
 - **Work in the background waits for its database; a page does not.** Everything
   asked of it inside `waitingForDatabase` (`db/pool.ts`) is asked again once it
   answers, so a check, a list, a feed being collected or the nightly job carries on
@@ -1002,14 +1037,37 @@ for problems that have actually happened, with the real numbers.
   listening once it hands one over, and losing it with nobody listening stops the
   whole app. `withTransaction` listens; do not take a client from the pool
   anywhere else.
-- **A page that is open waits too, but never presses a button twice.** What a page
-  asks to *see* is asked again once the app or its database is back (`request()` in
-  web/src/api.ts); something to be *done* may have been done before the answer was
-  lost, so whoever pressed it is told instead. `App.tsx` says what is wrong along
-  the bottom of the page and finds out when it is over (`onUnusable`, `appIsBack`).
-  A page that asks every few seconds must join what is already waiting, or hours of
-  questions arrive at once; `outage.test.ts` holds it to that. Before this, a page
-  left open during a check stopped following it at the first failed request.
+- **A page that is open waits too, and only presses again what does no harm.**
+  What a page asks to *see* is asked again once the app or its database is back
+  (`request()` in web/src/api.ts). Something to be *done* may have been done before
+  the answer was lost. If doing it twice changes nothing, mark it `harmless` and it
+  is sent again; if not, the person is told that nobody can tell, and the page
+  loads again what would show them. The server says `nothingDone` when it turned
+  them away at the door, and only then may "that wasn't done" be said.
+- **One thing failing is not the app being away.** The bar along the bottom
+  (`TroublePage.tsx`) is shown only when the question every page starts with
+  (`/api/auth/session`) fails too. It used to go by any failed request, so one bad
+  address kept it up while everything else worked. A page that asks every few
+  seconds must join what is already waiting, or hours of questions arrive at once;
+  `outage.test.ts` holds it to that. What was left hanging is dropped once the app
+  answers again.
+- **Whatever a page loads, it loads with `useLoaded`** (web/src/loading.ts), and
+  shows `NotLoaded` when it fails. Each page used to do this for itself and each
+  got something different wrong: following a check ended at the first failed look,
+  an older answer replaced a newer one, and a failure read as "No competitors
+  switched on". `ask` has to stay the same function for as long as it asks the same
+  thing (`useCallback` or a constant), or it asks for ever. The feed location is
+  `once`: every look signs in to the FTP server.
+- **While a check runs, the table it refreshes keeps the site and filters
+  chosen.** From 25 to 28 December 2026 it did not: `RunProgress` kept the first
+  `onChange` it was given, so All products and What changed went back to Goldsmiths
+  with nothing filtered, under a menu that still said Mappin & Webb. A callback
+  kept past one render goes in a ref.
+- **Pages are tested as they are used** (`web/test/openPages.test.ts`):
+  `openApp` in test/helpers/app.ts draws the real app in a pretend browser
+  (happy-dom) with a made-up server and a clock that can be hurried along. Every
+  test there was a real fault, and fails on the code that had it. It does no
+  layout, so anything about where things are still needs a real browser.
 - **"The database cannot be reached" is decided in `db/pool.ts`**
   (`DatabaseUnreachableError`), never from an error code further up: a competitor
   or the feed server refusing a connection gives the same code.

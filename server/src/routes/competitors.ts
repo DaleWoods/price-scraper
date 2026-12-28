@@ -1,6 +1,7 @@
 import { Router, type RequestHandler } from 'express';
 import multer from 'multer';
 import { query } from '../db/pool.js';
+import { refuse } from '../middleware/refuse.js';
 import {
   getCompetitorBySlug,
   listCompetitors,
@@ -94,7 +95,7 @@ async function nameFor(slug: string): Promise<string> {
  * Fetch logos for competitors that do not have one yet (`?force=1` re-fetches
  * all). Requires egress to the competitor domains.
  */
-competitorsRouter.post('/refresh-logos', async (req, res) => {
+competitorsRouter.post('/refresh-logos', async (req, res, next) => {
   try {
     const results = await refreshAllLogos(req.query.force === '1');
     await record(req, "Fetched the competitors' logos");
@@ -105,7 +106,7 @@ competitorsRouter.post('/refresh-logos', async (req, res) => {
       unchanged: results.filter((r) => r.status === 'unchanged').length,
     });
   } catch (err) {
-    res.status(400).json({ error: (err as Error).message });
+    refuse(err, res, next);
   }
 });
 
@@ -113,7 +114,7 @@ competitorsRouter.post('/refresh-logos', async (req, res) => {
  * Upload a logo by hand. This is the path that does not need egress: fetch the
  * image yourself and put it in directly.
  */
-competitorsRouter.post('/:slug/logo', uploadLogoFile, async (req, res) => {
+competitorsRouter.post('/:slug/logo', uploadLogoFile, async (req, res, next) => {
   try {
     if (!req.file) {
       res.status(400).json({ error: 'No file uploaded. Attach an image as "file".' });
@@ -123,29 +124,29 @@ competitorsRouter.post('/:slug/logo', uploadLogoFile, async (req, res) => {
     await record(req, `Uploaded a logo for ${await nameFor(req.params.slug!)}`);
     res.json({ slug: req.params.slug, ...stored });
   } catch (err) {
-    res.status(400).json({ error: (err as Error).message });
+    refuse(err, res, next);
   }
 });
 
 /** Remove a logo, returning the competitor to its monogram badge. */
-competitorsRouter.delete('/:slug/logo', async (req, res) => {
+competitorsRouter.delete('/:slug/logo', async (req, res, next) => {
   try {
     await clearLogo(req.params.slug!);
     await record(req, `Removed the logo of ${await nameFor(req.params.slug!)}`);
     res.json({ slug: req.params.slug, cleared: true });
   } catch (err) {
-    res.status(400).json({ error: (err as Error).message });
+    refuse(err, res, next);
   }
 });
 
 /** Re-read competitors/*.json — how a newly added retailer enters the app. */
-competitorsRouter.post('/sync', async (req, res) => {
+competitorsRouter.post('/sync', async (req, res, next) => {
   try {
     const synced = await syncCompetitorsToDatabase();
     await record(req, "Reloaded the competitors' settings");
     res.json({ synced });
   } catch (err) {
-    res.status(400).json({ error: (err as Error).message });
+    refuse(err, res, next);
   }
 });
 

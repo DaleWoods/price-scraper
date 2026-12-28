@@ -1,5 +1,6 @@
-import { useEffect, useState } from 'react';
-import { api, ApiError, type Fascia } from '../api';
+import { useState } from 'react';
+import { api, ApiError } from '../api';
+import { useOurSites } from '../loading';
 import { useIsAdmin } from '../session';
 import { Alert, Card, useToast } from './ui';
 
@@ -16,7 +17,7 @@ import { Alert, Card, useToast } from './ui';
 export function AddTestProductCard({ onAdded }: { onAdded: () => void | Promise<void> }) {
   const toast = useToast();
   const isAdmin = useIsAdmin();
-  const [fascias, setFascias] = useState<Fascia[]>([]);
+  const { sites, site, choose } = useOurSites();
   const [busy, setBusy] = useState(false);
   const [scanAfter, setScanAfter] = useState(true);
 
@@ -27,20 +28,7 @@ export function AddTestProductCard({ onAdded }: { onAdded: () => void | Promise<
     eanMpn: '',
     referenceNumber: '',
     price: '',
-    fascia: '',
   });
-
-  useEffect(() => {
-    void api
-      .fascias()
-      .then((response) => {
-        setFascias(response.fascias);
-        setForm((current) =>
-          current.fascia ? current : { ...current, fascia: response.fascias[0]?.code ?? '' },
-        );
-      })
-      .catch(() => undefined);
-  }, []);
 
   const set = (key: keyof typeof form) => (value: string) =>
     setForm((current) => ({ ...current, [key]: value }));
@@ -51,7 +39,7 @@ export function AddTestProductCard({ onAdded }: { onAdded: () => void | Promise<
   const submit = async () => {
     setBusy(true);
     try {
-      const created = await api.addProduct(form);
+      const created = await api.addProduct({ ...form, fascia: site });
       toast(`Added ${created.internalSku}.`, 'ok');
 
       if (scanAfter) {
@@ -67,12 +55,12 @@ export function AddTestProductCard({ onAdded }: { onAdded: () => void | Promise<
         referenceNumber: '',
         price: '',
       }));
-      await onAdded();
     } catch (err) {
       toast(err instanceof ApiError ? err.message : 'Could not add that product', 'error');
     } finally {
       setBusy(false);
     }
+    void onAdded();
   };
 
   return (
@@ -130,10 +118,10 @@ export function AddTestProductCard({ onAdded }: { onAdded: () => void | Promise<
           <select
             id="tp-fascia"
             className="select"
-            value={form.fascia}
-            onChange={(event) => set('fascia')(event.target.value)}
+            value={site}
+            onChange={(event) => choose(event.target.value)}
           >
-            {fascias.map((fascia) => (
+            {(sites ?? []).map((fascia) => (
               <option key={fascia.code} value={fascia.code}>
                 {fascia.name}
               </option>

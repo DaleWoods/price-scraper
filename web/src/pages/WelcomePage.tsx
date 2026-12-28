@@ -19,6 +19,7 @@ export function WelcomePage({
   const navigate = useNavigate();
   const [owner, setOwner] = useState<{ name: string; email: string; hasPassword: boolean } | null>(null);
   const [ended, setEnded] = useState(false);
+  const [looks, setLooks] = useState(0);
   const [password, setPassword] = useState('');
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -27,18 +28,19 @@ export function WelcomePage({
     let current = true;
     setOwner(null);
     setEnded(false);
+    setError(null);
     api
       .whoseLink(token)
       .then((found) => current && setOwner(found))
       .catch((err) => {
         if (!current) return;
         if (err instanceof ApiError && err.status === 404) setEnded(true);
-        else setError(err instanceof ApiError ? err.message : 'The app did not answer. Refresh the page to try again.');
+        else setError(err instanceof ApiError ? err.message : "The app didn't answer.");
       });
     return () => {
       current = false;
     };
-  }, [token]);
+  }, [token, looks]);
 
   const submit = async (event: FormEvent) => {
     event.preventDefault();
@@ -50,8 +52,9 @@ export function WelcomePage({
       // Takes the link out of the address bar as well.
       navigate('/check', { replace: true });
     } catch (err) {
-      if (err instanceof ApiError && err.status === 404) setEnded(true);
-      else setError(err instanceof ApiError ? err.message : 'The app did not answer. Try again in a moment.');
+      const answered = err instanceof ApiError && !err.lost;
+      if (answered && err.status === 404) setEnded(true);
+      else setError(answered ? err.message : "The app didn't answer. Press the button again in a moment.");
       setBusy(false);
     }
   };
@@ -62,7 +65,9 @@ export function WelcomePage({
     return (
       <SignInFrame title="This link doesn't work any more">
         <p className="small">
-          Each link works once, and for seven days. A newer one also replaces it. Ask whoever sent it for another.
+          Each link works once, and for seven days. A newer one also replaces it.{' '}
+          <strong>If you've already chosen a password with it, sign in with that.</strong> If not, ask whoever sent it
+          for another.
         </p>
         <button type="button" className="btn" onClick={goToApp}>
           {signedInAs ? 'Back to the app' : 'Go to sign in'}
@@ -75,7 +80,14 @@ export function WelcomePage({
     return (
       <SignInFrame title="Welcome">
         {error ? (
-          <Alert tone="danger">{error}</Alert>
+          <>
+            <Alert tone="danger" title="Your link couldn't be looked up">
+              {error}
+            </Alert>
+            <button type="button" className="btn" onClick={() => setLooks((count) => count + 1)}>
+              Try again
+            </button>
+          </>
         ) : (
           <div className="row muted">
             <span className="spinner" /> Looking up your link…

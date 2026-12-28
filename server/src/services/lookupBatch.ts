@@ -2,7 +2,7 @@ import { query, waitingForDatabase } from '../db/pool.js';
 import { logger } from '../lib/logger.js';
 import { skusForReference } from '../ownSite/ownIndex.js';
 import { readOwnProductBySku } from '../ownSite/readOwnProduct.js';
-import { startRun } from '../scraping/runner.js';
+import { isRunInFlight, startRun } from '../scraping/runner.js';
 import { getLookups, LookupError, saveOwnProduct, type LookupResult } from './lookup.js';
 import { resolveProducts } from './productLookup.js';
 import { looksLikeBinary } from './listFile.js';
@@ -45,18 +45,66 @@ export async function startBatch(
     );
   }
 
+  // The same list sent again, because the answer to the first was lost on its way or the button was pressed twice.
+  const key = JSON.stringify([startedBy, fileName, cleaned]);
+  const batchId =
+    starting.get(key) ?? begin(cleaned, fileName, startedBy).finally(() => starting.delete(key));
+  starting.set(key, batchId);
+  return { batchId: await batchId };
+}
+
+/** The lists being started at this moment. */
+const starting = new Map<string, Promise<number>>();
+
+/** Start working on a list, or carry on with this one if it is still being checked. */
+async function begin(values: string[], fileName: string | null, startedBy: string | null): Promise<number> {
+  const { rows: unfinished } = await query<{ id: number; run_id: number | null }>(
+    `SELECT id, run_id FROM lookup_batches
+     WHERE status IN ('finding', 'checking') AND input_values = $1::text[]
+       AND file_name IS NOT DISTINCT FROM $2 AND started_by IS NOT DISTINCT FROM $3
+     ORDER BY id DESC`,
+    [values, fileName, startedBy],
+  );
+  // Going by what is being worked on, not by what is written down: one that nothing is working on is no use to them.
+  const same = unfinished.find((list) => working.has(list.id) || (list.run_id != null && isRunInFlight(list.run_id)));
+  if (same) return same.id;
+
   const { rows } = await query<{ id: number }>(
     `INSERT INTO lookup_batches (file_name, input_values, started_by) VALUES ($1, $2, $3) RETURNING id`,
-    [fileName, cleaned, startedBy],
+    [fileName, values, startedBy],
   );
-  const batchId = Number(rows[0]!.id);
+  const batchId = rows[0]!.id;
+  void inBackground(batchId, () => processBatch(batchId, values, startedBy));
+  return batchId;
+}
 
-  void inBackground(batchId, () => processBatch(batchId, cleaned, startedBy));
-  return { batchId };
+/** The lists whose products are being found here. */
+const working = new Set<number>();
+
+/**
+ * Close any list that says it is being worked on while nothing is working on it.
+ *
+ * One being checked is done once its check is over, whether or not anybody was
+ * looking at it at the time: left open, it would be checked again after the next
+ * restart. For one still finding its products, see `closeLeftOverRuns`.
+ */
+export async function closeLeftOverLists(): Promise<void> {
+  await query(
+    `UPDATE lookup_batches list SET status = 'done'
+     WHERE status = 'checking' AND created_at < now() - interval '5 minutes' AND id <> ALL($1::bigint[])
+       AND NOT EXISTS (SELECT 1 FROM scrape_runs run WHERE run.id = list.run_id AND run.status = 'running')`,
+    [[...working]],
+  );
+  await query(
+    `UPDATE lookup_batches SET status = 'failed', message = $1
+     WHERE status = 'finding' AND created_at < now() - interval '5 minutes' AND id <> ALL($2::bigint[])`,
+    ['Stopped when the app lost touch with its database. Check the list again.', [...working]],
+  );
 }
 
 /** Work on a list, waiting for the database if it goes away, and write it down if it fails. */
 async function inBackground(batchId: number, work: () => Promise<void>): Promise<void> {
+  working.add(batchId);
   await waitingForDatabase(async () => {
     try {
       await work();
@@ -68,6 +116,7 @@ async function inBackground(batchId: number, work: () => Promise<void>): Promise
       ]);
     }
   }).catch((err) => logger.error('lookup', `list ${batchId} could not be marked as failed: ${(err as Error).message}`));
+  working.delete(batchId);
 }
 
 async function processBatch(batchId: number, values: string[], startedBy: string | null): Promise<void> {
@@ -165,8 +214,9 @@ export async function resumeBatches(): Promise<void> {
     product_ids: string[];
     started_by: string | null;
   }>(
-    `SELECT id, status, input_values, product_ids, started_by FROM lookup_batches
+    `SELECT id, status, input_values, product_ids, started_by FROM lookup_batches list
      WHERE status IN ('finding', 'checking') AND created_at > now() - interval '2 days'
+       AND NOT EXISTS (SELECT 1 FROM scrape_runs run WHERE run.id = list.run_id AND run.status = 'completed')
      ORDER BY id DESC`,
   );
   // Only the newest. Uploading the same file again after a restart left
@@ -216,8 +266,8 @@ export async function getBatch(batchId: number): Promise<BatchResult | null> {
       batch.run_id,
     ]);
     if (runs[0] && runs[0].status !== 'running') {
+      // Written down by `closeLeftOverLists`.
       status = 'done';
-      await query(`UPDATE lookup_batches SET status = 'done' WHERE id = $1`, [batchId]);
     }
   }
 
@@ -244,7 +294,6 @@ export async function recentBatches(): Promise<
   {
     id: number;
     fileName: string | null;
-    status: string;
     total: number;
     products: number;
     startedBy: string | null;
@@ -254,20 +303,18 @@ export async function recentBatches(): Promise<
   const { rows } = await query<{
     id: number;
     file_name: string | null;
-    status: string;
     total: number;
     products: number;
     started_by: string | null;
     created_at: string;
   }>(
-    `SELECT id, file_name, status, cardinality(input_values) AS total,
+    `SELECT id, file_name, cardinality(input_values) AS total,
             cardinality(product_ids) AS products, started_by, created_at
      FROM lookup_batches ORDER BY id DESC LIMIT 8`,
   );
   return rows.map((row) => ({
     id: Number(row.id),
     fileName: row.file_name,
-    status: row.status,
     total: row.total,
     products: row.products,
     startedBy: row.started_by,

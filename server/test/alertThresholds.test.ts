@@ -156,6 +156,49 @@ describe('alert thresholds and types', { skip: !DATABASE_URL && 'DATABASE_URL no
     );
   });
 
+  it('keeps a price once and still sees the drop, when the answer to keeping it was lost', async () => {
+    // It is then asked again. The second copy was taken for the price before, so
+    // nothing seemed to have dropped.
+    const { recordPriceObservation } = await import('../src/scraping/observations.ts');
+    const { rows: match } = await query<{ id: number }>(
+      `INSERT INTO product_matches (product_id, competitor_id, competitor_url, status)
+       VALUES ($1, $2, 'http://127.0.0.1:9/p', 'confirmed') RETURNING id`,
+      [productId, competitorId],
+    );
+    const { rows: runs } = await query<{ id: number }>(
+      `INSERT INTO scrape_runs (trigger, status) SELECT 'tst-alert', 'completed' FROM generate_series(1, 2) RETURNING id`,
+    );
+    const keep = (run: number, price: number) =>
+      recordPriceObservation(
+        { matchId: match[0]!.id, productId, competitorId, internalSku: sku },
+        { price, wasPrice: null, currency: 'GBP', promo: false, inStock: true, availabilityText: null },
+        { runId: runs[run]!.id, sourceUrl: 'http://127.0.0.1:9/p', renderedWith: 'http' },
+      );
+    try {
+      await keep(0, 200);
+      await query(`UPDATE price_observations SET observed_at = now() - interval '1 day' WHERE product_id = $1`, [productId]);
+      await query('DELETE FROM alerts WHERE product_id = $1', [productId]);
+      // The first time, everything after the price itself was cut off as well.
+      await keep(1, 150);
+      await query('DELETE FROM alerts WHERE product_id = $1', [productId]);
+      await keep(1, 150);
+
+      const { rows: kept } = await query<{ price: number }>(
+        'SELECT price FROM price_observations WHERE product_id = $1 ORDER BY id',
+        [productId],
+      );
+      assert.deepEqual(kept.map((row) => row.price), [200, 150]);
+      assert.equal((await openAlerts('price_drop')).length, 1);
+      // The same price on another day is a reading of its own.
+      await keep(0, 150);
+      const { rows: count } = await query<{ n: number }>('SELECT count(*)::int AS n FROM price_observations WHERE product_id = $1', [productId]);
+      assert.equal(count[0]!.n, 3);
+    } finally {
+      await query('DELETE FROM product_matches WHERE product_id = $1', [productId]);
+      await query(`DELETE FROM scrape_runs WHERE trigger = 'tst-alert'`);
+    }
+  });
+
   it('raises price_drop when a competitor cuts their own price far enough', async () => {
     await observe(200, "now() - interval '2 days'");
     await observe(150); // the run has already written the new observation

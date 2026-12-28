@@ -119,6 +119,26 @@ export async function markInterruptedRuns(): Promise<number> {
   return rowCount ?? 0;
 }
 
+/** The checks being worked on here. */
+const working = new Set<number>();
+
+/**
+ * Mark as stopped any check that says it is running while nothing is working on it.
+ *
+ * It takes the database going away at the wrong moment: a check is written down
+ * and the app never hears so, or one ends and that cannot be written down. Left
+ * alone for the first few minutes, because while an update goes live the copy of
+ * the app before it is still there, and each has checks of its own.
+ */
+export async function closeLeftOverRuns(): Promise<number> {
+  const { rowCount } = await query(
+    `UPDATE scrape_runs SET status = 'failed', finished_at = now(), error = coalesce(error, $1)
+     WHERE status = 'running' AND started_at < now() - interval '5 minutes' AND id <> ALL($2::bigint[])`,
+    ['Stopped when the app lost touch with its database.', [...working]],
+  );
+  return rowCount ?? 0;
+}
+
 /**
  * How a check of every product is recorded as having been started: by a person
  * pressing the button, by the nightly job, or by the app itself carrying on
@@ -185,9 +205,14 @@ export async function resumeInterruptedCheck(): Promise<ScrapeRun | null> {
   return await startRun({ mode: 'both', trigger: 'resumed', resuming: true, startedBy: last.started_by });
 }
 
-/** True while any run, a full check or a single product's, is still working. */
+/** True while any run, a full check or a single product's, is still working, or waiting for its database to. */
 export function isAnyRunInFlight(): boolean {
-  return runsInFlight > 0;
+  return runStarting || working.size > 0;
+}
+
+/** Whether this check is being worked on here, whatever the database says of it. */
+export function isRunInFlight(runId: number): boolean {
+  return working.has(runId);
 }
 
 export function getActiveRunId(): number | null {
@@ -369,6 +394,7 @@ async function startLookupRun(options: StartRunOptions): Promise<ScrapeRun> {
  * could not even be recorded as having failed, and said "running" for ever.
  */
 async function inBackground(runId: number, work: () => Promise<void>): Promise<void> {
+  working.add(runId);
   await waitingForDatabase(async () => {
     try {
       await work();
@@ -380,6 +406,7 @@ async function inBackground(runId: number, work: () => Promise<void>): Promise<v
       ]);
     }
   }).catch((err) => logger.error('runner', `run ${runId} could not be marked as failed: ${(err as Error).message}`));
+  working.delete(runId);
 }
 
 async function executeRun(

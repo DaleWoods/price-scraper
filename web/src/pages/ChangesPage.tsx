@@ -1,23 +1,22 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import {
   api,
-  ApiError,
   formatDateTime,
   formatMoney,
   relativeTime,
   type ChangeKind,
-  type Fascia,
   type PriceChange,
-  type PriceChanges,
   type WatchedCompetitor,
 } from '../api';
 import { aboutTheReading, CHANGE_HELP, CHANGE_WORDS, changeWords, PERIODS, periodWords } from '../changes';
 import { CompetitorLabel } from '../components/CompetitorLogo';
 import { EvidenceStrip } from '../components/EvidenceStrip';
+import { OurSiteField } from '../components/OurSite';
 import { OurPrice, ProductCell, TheirPrice, Tiles, WhereWeStand } from '../components/prices';
-import { ProductDrawer, useCheckNow } from '../components/ProductDrawer';
+import { ProductDrawer, useCheckNow, useOpenProduct } from '../components/ProductDrawer';
 import { RunProgressPanel } from '../components/RunProgress';
 import { Alert, Card, EmptyState, TableSkeleton } from '../components/ui';
+import { useLoaded, useOurSites } from '../loading';
 import { lineFromRow, type PriceLine } from '../priceLine';
 import { whyEmpty } from '../standing';
 
@@ -34,62 +33,29 @@ const count = (value: number) => value.toLocaleString('en-GB');
  */
 export function ChangesPage() {
   const { checking, checkNow } = useCheckNow();
-  const [data, setData] = useState<PriceChanges | null>(null);
-  const [error, setError] = useState<string | null>(null);
-  const [brands, setBrands] = useState<string[]>([]);
-  const [openId, setOpenId] = useState<number | null>(null);
 
-  const [fascias, setFascias] = useState<Fascia[] | null>(null);
-  const [fascia, setFascia] = useState('');
+  const ours = useOurSites();
+  const { sites, site: fascia } = ours;
   const [days, setDays] = useState(PERIODS[0]!);
   const [search, setSearch] = useState('');
   const [brand, setBrand] = useState('');
   const [competitor, setCompetitor] = useState('');
   const [kind, setKind] = useState<ChangeKind | null>(null);
   const [pageSize, setPageSize] = useState(PAGE);
+  const { data: facets } = useLoaded(api.facets);
 
   const filters = useMemo(
     () => ({ fascia, days, search, brand, competitor, kind }),
     [fascia, days, search, brand, competitor, kind],
   );
 
-  useEffect(() => {
-    api
-      .fascias()
-      .then((response) => {
-        setFascias(response.fascias);
-        setFascia((current) => current || (response.fascias[0]?.code ?? ''));
-      })
-      // The page still works: the server falls back to the first site.
-      .catch(() => setFascias([]));
-    api
-      .facets()
-      .then((facets) => setBrands(facets.brands))
-      .catch(() => undefined);
-  }, []);
-
-  // Answers can arrive out of order: ninety days take longer than one. Only
-  // the answer to the latest question is shown.
-  const asked = useRef(0);
-  const load = useCallback(async () => {
-    const question = ++asked.current;
-    try {
-      const response = await api.changes({ ...filters, limit: pageSize });
-      if (question !== asked.current) return;
-      setData(response);
-      setError(null);
-    } catch (err) {
-      if (question !== asked.current) return;
-      setError(err instanceof ApiError ? err.message : 'Could not work out what changed');
-    }
-  }, [filters, pageSize]);
-
-  useEffect(() => {
-    if (!fascias) return;
-    // Waits a moment, so typing in the search box is one request, not one a letter.
-    const timer = window.setTimeout(() => void load(), 250);
-    return () => window.clearTimeout(timer);
-  }, [load, fascias]);
+  // Without the list of our sites the server falls back to the first of them, so the page still works.
+  const ready = sites !== null || ours.error !== null;
+  const ask = useMemo(
+    () => (ready ? () => api.changes({ ...filters, limit: pageSize }) : null),
+    [ready, filters, pageSize],
+  );
+  const { data, error, reload } = useLoaded(ask, { keep: true, wait: 250 });
 
   // A new search or filter starts again from the top.
   useEffect(() => setPageSize(PAGE), [filters]);
@@ -99,7 +65,7 @@ export function ChangesPage() {
       new Map((data?.products ?? []).map((row) => [row.product.id, lineFromRow(row, data!.competitors, data!.site?.name ?? null)])),
     [data],
   );
-  const open = data?.products.find((row) => row.product.id === openId) ?? null;
+  const { opened, open, close } = useOpenProduct(data?.products);
   const about = data && aboutTheReading(data);
 
   return (
@@ -118,12 +84,12 @@ export function ChangesPage() {
         onSelect={setKind}
       />
 
-      <RunProgressPanel onChange={() => void load()} />
+      <RunProgressPanel onChange={() => void reload()} />
       <EvidenceStrip fascia={fascia} />
 
       {error && (
         <Alert tone="danger" title="Could not work out what changed">
-          {error}
+          {error} Trying again…
         </Alert>
       )}
 
@@ -144,19 +110,7 @@ export function ChangesPage() {
       >
         <div className="card__body" style={{ paddingBottom: 'var(--sp-4)' }}>
           <div className="filter-bar">
-            <div className="field">
-              <label className="label" htmlFor="fascia">
-                Our site
-              </label>
-              <select id="fascia" className="select" value={fascia} onChange={(event) => setFascia(event.target.value)}>
-                {(fascias ?? []).map((option) => (
-                  <option key={option.code} value={option.code}>
-                    {option.name}
-                    {option.priced === 0 ? ' — no prices loaded' : ''}
-                  </option>
-                ))}
-              </select>
-            </div>
+            <OurSiteField {...ours} />
             <div className="field">
               <label className="label" htmlFor="period">
                 Period
@@ -187,7 +141,7 @@ export function ChangesPage() {
               </label>
               <select id="brand" className="select" value={brand} onChange={(event) => setBrand(event.target.value)}>
                 <option value="">All brands</option>
-                {brands.map((value) => (
+                {(facets?.brands ?? []).map((value) => (
                   <option key={value} value={value}>
                     {value}
                   </option>
@@ -262,7 +216,7 @@ export function ChangesPage() {
                           change={change}
                           line={line}
                           competitors={data.competitors}
-                          onOpen={() => setOpenId(change.productId)}
+                          onOpen={() => open(change.productId)}
                         />
                       )
                     );
@@ -284,14 +238,15 @@ export function ChangesPage() {
         )}
       </Card>
 
-      {open && data && (
+      {opened && data && (
         <ProductDrawer
-          row={open}
-          line={lineFromRow(open, data.competitors, data.site?.name ?? null)}
-          checking={checking === open.product.id}
+          key={opened.product.id}
+          row={opened}
+          line={lineFromRow(opened, data.competitors, data.site?.name ?? null)}
+          checking={checking === opened.product.id}
           onCheck={checkNow}
-          onClose={() => setOpenId(null)}
-          onChanged={load}
+          onClose={close}
+          onChanged={reload}
         />
       )}
     </div>

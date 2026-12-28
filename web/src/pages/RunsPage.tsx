@@ -1,17 +1,16 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useMemo, useState } from 'react';
 import {
   api,
   ApiError,
   formatDateTime,
   relativeTime,
-  type Competitor,
-  type RunItem,
   type ScrapeRun,
 } from '../api';
 import { whoStarted } from '../access';
-import { Alert, Card, EmptyState, TableSkeleton, useToast } from '../components/ui';
+import { Alert, Card, EmptyState, NotLoaded, useToast } from '../components/ui';
 import { ERROR_KIND_COPY } from '../errorKinds';
 import { AddTestProductCard } from '../components/AddTestProduct';
+import { useLoaded } from '../loading';
 import { useIsAdmin } from '../session';
 import { parseSkuList } from '../skuList';
 
@@ -28,12 +27,18 @@ const MODE_COPY: Record<string, string> = {
 export function RunsPage() {
   const toast = useToast();
   const isAdmin = useIsAdmin();
-  const [runs, setRuns] = useState<ScrapeRun[]>([]);
-  const [activeRunId, setActiveRunId] = useState<number | null>(null);
-  const [competitors, setCompetitors] = useState<Competitor[]>([]);
-  const [selectedRun, setSelectedRun] = useState<{ run: ScrapeRun; items: RunItem[] } | null>(null);
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState<string | null>(null);
+  // Looked at often while a check is running, so that its figures move, and now and then otherwise: somebody else, or
+  // the nightly job, may start one.
+  const { data, error, reload } = useLoaded(api.runs, {
+    every: ({ activeRunId }) => (activeRunId === null ? 15_000 : 4_000),
+  });
+  const runs = data?.runs ?? [];
+  const activeRunId = data?.activeRunId ?? null;
+  const { data: known } = useLoaded(api.competitors);
+  const competitors = known?.competitors ?? [];
+  const [openId, setOpenId] = useState<number | null>(null);
+  const askOpened = useMemo(() => (openId ? () => api.run(openId) : null), [openId]);
+  const opened = useLoaded(askOpened, { every: ({ run }) => (run.status === 'running' ? 15_000 : null) });
 
   const [mode, setMode] = useState('both');
   const [competitorId, setCompetitorId] = useState('');
@@ -71,34 +76,7 @@ export function RunsPage() {
     reader.readAsText(file);
   };
 
-  const load = useCallback(async () => {
-    try {
-      const response = await api.runs();
-      setRuns(response.runs);
-      setActiveRunId(response.activeRunId);
-      setError(null);
-    } catch (err) {
-      setError(err instanceof ApiError ? err.message : 'Try reloading the page.');
-    } finally {
-      setLoading(false);
-    }
-  }, []);
-
-  useEffect(() => {
-    void load();
-    void api
-      .competitors()
-      .then((response) => setCompetitors(response.competitors))
-      .catch(() => undefined);
-  }, [load]);
-
-  // Poll while a run is in flight so counters move without a manual refresh.
-  useEffect(() => {
-    if (activeRunId === null) return;
-    const timer = setInterval(() => void load(), 4000);
-    return () => clearInterval(timer);
-  }, [activeRunId, load]);
-
+  const [starting, setStarting] = useState(false);
   const [deletingId, setDeletingId] = useState<number | null>(null);
   const [clearing, setClearing] = useState(false);
 
@@ -112,8 +90,8 @@ export function RunsPage() {
     setDeletingId(run.id);
     try {
       const result = await api.deleteRun(run.id);
-      if (selectedRun?.run.id === run.id) setSelectedRun(null);
-      await load();
+      if (openId === run.id) setOpenId(null);
+      await reload();
       toast(
         result.observationsKept > 0
           ? `Check #${run.id} deleted. The prices it recorded are kept (${result.observationsKept.toLocaleString('en-GB')}).`
@@ -122,6 +100,7 @@ export function RunsPage() {
       );
     } catch (err) {
       toast(err instanceof ApiError ? err.message : 'Could not delete that check', 'error');
+      void reload();
     } finally {
       setDeletingId(null);
     }
@@ -132,11 +111,12 @@ export function RunsPage() {
     setClearing(true);
     try {
       const result = await api.deleteFinishedRuns();
-      setSelectedRun(null);
-      await load();
+      setOpenId(null);
+      await reload();
       toast(`Deleted ${result.deleted} check${result.deleted === 1 ? '' : 's'}.`, 'ok');
     } catch (err) {
       toast(err instanceof ApiError ? err.message : 'Could not delete them', 'error');
+      void reload();
     } finally {
       setClearing(false);
     }
@@ -144,6 +124,7 @@ export function RunsPage() {
 
   const start = async () => {
     setUnresolvedSkus(null);
+    setStarting(true);
     try {
       const oneSku = sku.trim();
       const oneUrl = productUrl.trim();
@@ -171,20 +152,13 @@ export function RunsPage() {
               ` for ${run.product_count ?? 1} product(s) — ` +
               `${bulkSkus.length - (unresolved?.length ?? 0)} of ${bulkSkus.length} uploaded values matched`
             : '';
-      toast(`Run #${run.id} started${scopeLabel}.`, 'ok');
+      toast(`Check #${run.id} started${scopeLabel}.`, 'ok');
       if (unresolved && unresolved.length > 0) setUnresolvedSkus(unresolved);
-      void load();
     } catch (err) {
       toast(err instanceof ApiError ? err.message : 'Could not start the check', 'error');
     }
-  };
-
-  const openRun = async (id: number) => {
-    try {
-      setSelectedRun(await api.run(id));
-    } catch (err) {
-      toast(err instanceof ApiError ? err.message : 'Could not load that check', 'error');
-    }
+    await reload();
+    setStarting(false);
   };
 
   return (
@@ -194,9 +168,13 @@ export function RunsPage() {
         settings than on <strong>Check prices</strong>, which is the page for everyday use.
       </p>
 
-      {error && <Alert tone="danger" title="Could not load the checks">{error}</Alert>}
+      {data && error && (
+        <Alert tone="danger" title="The checks below may not be up to date">
+          {error} Trying again…
+        </Alert>
+      )}
 
-      <AddTestProductCard onAdded={load} />
+      <AddTestProductCard onAdded={reload} />
 
       <Card title="Start a check" subtitle={MODE_COPY[mode]}>
         <div className="filter-bar">
@@ -334,12 +312,14 @@ export function RunsPage() {
             type="button"
             className="btn btn--accent"
             onClick={start}
-            disabled={activeRunId !== null}
+            disabled={starting || activeRunId !== null}
           >
             {activeRunId !== null ? (
               <>
                 <span className="spinner" /> Check #{activeRunId} is running
               </>
+            ) : starting ? (
+              'Starting…'
             ) : (
               'Start check'
             )}
@@ -383,8 +363,8 @@ export function RunsPage() {
         }
         bodyless
       >
-        {loading ? (
-          <TableSkeleton columns={7} />
+        {!data ? (
+          <NotLoaded error={error} columns={7} />
         ) : runs.length === 0 ? (
           <EmptyState mark="↻" title="No checks yet" />
         ) : (
@@ -405,7 +385,7 @@ export function RunsPage() {
               </thead>
               <tbody>
                 {runs.map((run) => (
-                  <tr key={run.id} className="table__row--clickable" onClick={() => void openRun(run.id)}>
+                  <tr key={run.id} className="table__row--clickable" onClick={() => setOpenId(run.id)}>
                     <td className="cell-primary mono">#{run.id}</td>
                     <td>
                       <span
@@ -461,25 +441,33 @@ export function RunsPage() {
         )}
       </Card>
 
-      {selectedRun && (
+      {openId !== null && (
         <Card
-          title={`Check #${selectedRun.run.id}, product by product`}
-          subtitle={`Started ${formatDateTime(selectedRun.run.started_at)}. What went wrong is listed first`}
+          title={`Check #${openId}, product by product`}
+          subtitle={
+            opened.data
+              ? `Started ${formatDateTime(opened.data.run.started_at)}. What went wrong is listed first`
+              : undefined
+          }
           actions={
-            <button type="button" className="btn btn--sm btn--ghost" onClick={() => setSelectedRun(null)}>
+            <button type="button" className="btn btn--sm btn--ghost" onClick={() => setOpenId(null)}>
               Close
             </button>
           }
           bodyless
         >
-          {selectedRun.run.error && (
+          {opened.data?.run.error && (
             <div style={{ padding: 'var(--sp-4) var(--sp-6) 0' }}>
               <Alert tone="danger" title="The check failed">
-                {selectedRun.run.error}
+                {opened.data.run.error}
               </Alert>
             </div>
           )}
-          {selectedRun.items.length === 0 ? (
+          {opened.missing ? (
+            <EmptyState title="That check has been deleted" />
+          ) : !opened.data ? (
+            <NotLoaded error={opened.error} columns={5} />
+          ) : opened.data.items.length === 0 ? (
             <EmptyState title="Nothing recorded" body="This check had nothing to do." />
           ) : (
             <div className="table-wrap">
@@ -494,7 +482,7 @@ export function RunsPage() {
                   </tr>
                 </thead>
                 <tbody>
-                  {selectedRun.items.map((item) => (
+                  {opened.data.items.map((item) => (
                     <tr key={item.id}>
                       <td>
                         <div className="cell-primary truncate" style={{ maxWidth: 220 }}>

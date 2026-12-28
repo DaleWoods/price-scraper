@@ -1,5 +1,6 @@
 import { Router } from 'express';
-import { query } from '../db/pool.js';
+import { LONG_MS, query } from '../db/pool.js';
+import { refuse } from '../middleware/refuse.js';
 import { forgetLookedFor } from '../scraping/lookedFor.js';
 import { record } from '../services/activity.js';
 import { downloadComparison, getComparison, STANDINGS, type ComparisonFilters } from '../services/comparison.js';
@@ -20,7 +21,7 @@ export const comparisonRouter: Router = Router();
  * this candidate is the wrong product — and deleting it would let a later run
  * offer the same wrong candidate all over again.
  */
-comparisonRouter.delete('/product/:productId/competitor/:competitorId', async (req, res) => {
+comparisonRouter.delete('/product/:productId/competitor/:competitorId', async (req, res, next) => {
   try {
     const productId = Number.parseInt(req.params.productId ?? '', 10);
     const competitorId = Number.parseInt(req.params.competitorId ?? '', 10);
@@ -53,7 +54,7 @@ comparisonRouter.delete('/product/:productId/competitor/:competitorId', async (r
       matchesRemoved: matches.rowCount ?? 0,
     });
   } catch (err) {
-    res.status(400).json({ error: (err as Error).message });
+    refuse(err, res, next);
   }
 });
 
@@ -64,7 +65,7 @@ comparisonRouter.delete('/product/:productId/competitor/:competitorId', async (r
  * board, and re-running it from scratch beats picking off competitors one by
  * one. Rejections survive, for the same reason.
  */
-comparisonRouter.delete('/product/:productId', async (req, res) => {
+comparisonRouter.delete('/product/:productId', async (req, res, next) => {
   try {
     const productId = Number.parseInt(req.params.productId ?? '', 10);
     if (!Number.isFinite(productId)) {
@@ -91,7 +92,7 @@ comparisonRouter.delete('/product/:productId', async (req, res) => {
       matchesRemoved: matches.rowCount ?? 0,
     });
   } catch (err) {
-    res.status(400).json({ error: (err as Error).message });
+    refuse(err, res, next);
   }
 });
 
@@ -105,10 +106,10 @@ comparisonRouter.delete('/product/:productId', async (req, res) => {
  * queue. And the sitemap URL cache, because rebuilding it means re-fetching
  * every competitor's sitemap for no benefit.
  */
-comparisonRouter.delete('/observations', async (req, res) => {
+comparisonRouter.delete('/observations', async (req, res, next) => {
   try {
-    const observations = await query('DELETE FROM price_observations');
-    const matches = await query(`DELETE FROM product_matches WHERE status <> 'rejected'`);
+    const observations = await query('DELETE FROM price_observations', [], LONG_MS);
+    const matches = await query(`DELETE FROM product_matches WHERE status <> 'rejected'`, [], LONG_MS);
     const alertsResolved = await resolveAllOpenAlerts();
     await query(`UPDATE products SET looked_for = '{}' WHERE looked_for <> '{}'`);
     await record(req, 'Removed every competitor price for every product');
@@ -118,7 +119,7 @@ comparisonRouter.delete('/observations', async (req, res) => {
       alertsResolved,
     });
   } catch (err) {
-    res.status(400).json({ error: (err as Error).message });
+    refuse(err, res, next);
   }
 });
 

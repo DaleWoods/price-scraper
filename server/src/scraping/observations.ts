@@ -47,11 +47,17 @@ export async function recordPriceObservation(
     seenAt?: Date | string | null;
   },
 ): Promise<void> {
+  // Once for each check: when the answer to this is lost it is asked again, and
+  // a second copy would then be taken for the price they had before.
   await query(
     `INSERT INTO price_observations
        (product_id, competitor_id, match_id, scrape_run_id, price, was_price, currency,
         promo, in_stock, availability_text, source_url, rendered_with, lead_text, lead_days, observed_at)
-     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, coalesce($15::timestamptz, now()))`,
+     SELECT $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, coalesce($15::timestamptz, now())
+      WHERE NOT EXISTS (
+        SELECT 1 FROM price_observations kept
+         WHERE kept.product_id = $1 AND kept.competitor_id = $2 AND kept.match_id = $3 AND kept.scrape_run_id = $4
+           AND (kept.price, kept.was_price, kept.promo, kept.in_stock) IS NOT DISTINCT FROM ($5, $6, $8, $9))`,
     [
       target.productId,
       target.competitorId,

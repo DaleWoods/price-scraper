@@ -1,3 +1,4 @@
+import { useLayoutEffect, useRef } from 'react';
 import type { Trouble } from '../access';
 import { SignInFrame } from '../components/SignInFrame';
 
@@ -43,8 +44,24 @@ export function TroublePage({ trouble }: { trouble: Trouble }) {
  * is lost, and whatever it was loading arrives once the app is back.
  */
 export function TroubleBar({ trouble }: { trouble: Trouble }) {
+  const bar = useRef<HTMLDivElement>(null);
+
+  // It lies over the page, so everything under it is given that much more room at the bottom to be scrolled up from
+  // behind it. How tall it is depends on the width of the window and on whether the steps are open.
+  useLayoutEffect(() => {
+    const element = bar.current;
+    if (!element) return;
+    const { style } = document.documentElement;
+    const watch = new ResizeObserver(() => style.setProperty('--trouble-bar', `${element.offsetHeight}px`));
+    watch.observe(element);
+    return () => {
+      watch.disconnect();
+      style.removeProperty('--trouble-bar');
+    };
+  }, []);
+
   return (
-    <div className={`trouble-bar trouble-bar--${trouble.kind}`} role="alert">
+    <div className={`trouble-bar trouble-bar--${trouble.kind}`} role="alert" ref={bar}>
       {trouble.kind === 'starting' ? (
         <p>
           <strong>The app is starting up.</strong> This takes a few seconds.
@@ -60,7 +77,8 @@ export function TroubleBar({ trouble }: { trouble: Trouble }) {
         </p>
       )}
       <p className="trouble-bar__next">
-        <span className="spinner" /> Nothing can be loaded or saved until it's back. This page then carries on by itself.
+        <span className="spinner" /> Nothing can be loaded or saved until it's back. What this page was loading then
+        appears by itself.
       </p>
       {trouble.kind === 'database' && <HowToPutItRight />}
     </div>

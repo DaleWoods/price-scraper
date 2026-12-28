@@ -11,6 +11,7 @@ export class DatabaseDoor {
   private port = 0;
   private server: net.Server | null = null;
   private quiet = false;
+  private question: string | null = null;
   private readonly connections = new Set<net.Socket>();
   private readonly real: URL;
 
@@ -43,6 +44,9 @@ export class DatabaseDoor {
     if (this.server) return;
     this.quiet = false;
     const server = net.createServer((inside) => {
+      inside.on('data', (asked) => {
+        if (this.question && asked.includes(this.question)) void this.close();
+      });
       if (this.quiet) {
         this.connections.add(inside);
         inside.on('error', () => undefined);
@@ -73,9 +77,15 @@ export class DatabaseDoor {
     }
   }
 
+  /** Close as soon as something containing this is asked: part-way through whatever asks it. */
+  closeWhenAsked(question: string): void {
+    this.question = question;
+  }
+
   close = async (): Promise<void> => {
     const server = this.server;
     this.server = null;
+    this.question = null;
     for (const socket of this.connections) socket.destroy();
     if (server) await new Promise((resolve) => server.close(resolve));
   };

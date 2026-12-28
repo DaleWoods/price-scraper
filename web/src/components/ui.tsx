@@ -174,6 +174,18 @@ export function TableSkeleton({ rows = 6, columns = 6 }: { rows?: number; column
   );
 }
 
+/** Where something is going to be: on its way, or why it isn't there. `useLoaded` is what tries again. */
+export function NotLoaded({ error, rows, columns }: { error: string | null; rows?: number; columns?: number }) {
+  if (!error) return <TableSkeleton rows={rows} columns={columns} />;
+  return (
+    <div className="card__body">
+      <Alert tone="danger" title="This couldn't be loaded">
+        {error} Trying again…
+      </Alert>
+    </div>
+  );
+}
+
 /* ---------- Toasts ---------- */
 
 interface Toast {

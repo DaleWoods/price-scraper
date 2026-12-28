@@ -1,5 +1,6 @@
-import { useEffect, useState } from 'react';
-import { api, formatDateTime, type EvidenceBasis } from '../api';
+import { useMemo } from 'react';
+import { api, formatDateTime } from '../api';
+import { useLoaded } from '../loading';
 
 /**
  * What the figures on this page are drawn from: how much of our range has a
@@ -9,26 +10,11 @@ import { api, formatDateTime, type EvidenceBasis } from '../api';
  * is read.
  */
 export function EvidenceStrip({ fascia }: { fascia: string }) {
-  const [basis, setBasis] = useState<EvidenceBasis | null>(null);
+  // The strip is context, not content: the page is still perfectly usable while it isn't there.
+  const ask = useMemo(() => (fascia ? () => api.evidence(fascia) : null), [fascia]);
+  const { data: basis, error } = useLoaded(ask, { keep: true });
 
-  useEffect(() => {
-    if (!fascia) return;
-    let cancelled = false;
-    void (async () => {
-      try {
-        const next = await api.evidence(fascia);
-        if (!cancelled) setBasis(next);
-      } catch {
-        // The strip is context, not content. If it cannot load, the page is
-        // still perfectly usable without it.
-      }
-    })();
-    return () => {
-      cancelled = true;
-    };
-  }, [fascia]);
-
-  if (!basis) return null;
+  if (!basis || error) return null;
 
   const days = (count: number) => (count < 1 ? 'today' : `${Math.round(count)} day${Math.round(count) === 1 ? '' : 's'} ago`);
   const thin = basis.coveragePct < 25;

@@ -3,8 +3,9 @@ import { fileURLToPath } from 'node:url';
 import express, { type NextFunction, type Request, type Response } from 'express';
 import cookieParser from 'cookie-parser';
 import { env } from './config/env.js';
-import { databaseAvailability, needsDatabase, sayUnreachable } from './db/availability.js';
-import { HiddenCharacterError, query } from './db/pool.js';
+import { databaseAvailability, databaseIsEmpty, needsDatabase, sayUnreachable } from './db/availability.js';
+import { isSetUp } from './db/migrate.js';
+import { HiddenCharacterError, NothingSavedError } from './db/pool.js';
 import { DatabaseUnreachableError } from './db/unreachable.js';
 import { logger } from './lib/logger.js';
 import { TooBusyError } from './lib/passwords.js';
@@ -100,7 +101,14 @@ export function createApp(): express.Express {
       res.status(503).json({ status: 'starting' });
       return;
     }
-    const connected = state === 'ready' && (await answersWithin(HEALTH_MS, query('SELECT 1')));
+    const connected =
+      state === 'ready' &&
+      (await answersWithin(
+        HEALTH_MS,
+        isSetUp(HEALTH_MS).then((ours) => {
+          if (!ours) databaseIsEmpty();
+        }),
+      ));
     res.json({ status: connected ? 'ok' : 'degraded', database: connected ? 'connected' : 'unreachable' });
   });
 
@@ -125,7 +133,7 @@ export function createApp(): express.Express {
     });
   });
 
-  app.use((err: Error & { status?: number; type?: string }, _req: Request, res: Response, _next: NextFunction) => {
+  app.use((err: Error & { status?: number; type?: string }, req: Request, res: Response, _next: NextFunction) => {
     if (err instanceof PeopleError) {
       res.status(err.status).json({ error: err.message });
       return;
@@ -144,10 +152,21 @@ export function createApp(): express.Express {
       res.status(400).json({ error: err.message });
       return;
     }
+    if (err instanceof NothingSavedError) {
+      res.status(503).json({ error: err.message });
+      return;
+    }
+    if (databaseAvailability().state === 'starting' && !res.headersSent) {
+      // Cut off by the app being restarted. Not said as "starting", which means
+      // that nothing had been done about it yet.
+      res.status(503).json({ error: 'The app is restarting. Try again in a moment.', kind: 'app' });
+      return;
+    }
     logger.error('http', err.message, err);
     if (res.headersSent) return;
     if (err instanceof DatabaseUnreachableError) {
-      sayUnreachable(res, err.reason);
+      // Until it is known who is asking, nothing is done for them, except under /api/auth.
+      sayUnreachable(res, err.reason, req.who === undefined && !req.originalUrl.startsWith('/api/auth/'));
       return;
     }
     res.status(500).json({

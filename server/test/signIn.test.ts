@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import type { Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { after, before, beforeEach, describe, it } from 'node:test';
+import { quietly } from './helpers/databaseDoor.ts';
 import { useEmptyDatabase, type EmptyDatabase } from './helpers/emptyDatabase.ts';
 
 /**
@@ -87,15 +88,27 @@ describe('signing in', { skip: !DATABASE_URL && 'DATABASE_URL not set' }, () => 
     ({ query, closePool } = await import('../src/db/pool.ts'));
     const { runMigrations } = await import('../src/db/migrate.ts');
     const { syncCompetitorsToDatabase } = await import('../src/scraping/competitorRegistry.ts');
-    const { databaseIsReady } = await import('../src/db/availability.ts');
+    const { databaseIsReady, ifEmptied } = await import('../src/db/availability.ts');
     ({ forgetAllTries } = await import('../src/services/signInLimit.ts'));
     const { createApp } = await import('../src/app.ts');
-    await runMigrations();
-    await syncCompetitorsToDatabase();
-    databaseIsReady();
     server = createApp().listen(0);
     await new Promise((resolve) => server.once('listening', resolve));
     origin = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+
+    // The way it goes when an empty database is put in the place of ours while
+    // the app is running: every page failed, and only a restart put it right.
+    const setUp = new Promise<void>((resolve, reject) => {
+      ifEmptied(() => {
+        runMigrations().then(syncCompetitorsToDatabase).then(databaseIsReady).then(resolve, reject);
+      });
+    });
+    databaseIsReady();
+    await quietly(async () => {
+      await fetch(`${origin}/api/health`);
+      assert.equal((await fetch(`${origin}/api/auth/session`)).status, 503, 'nobody is let in until it is set up');
+      await setUp;
+    });
+    assert.equal((await fetch(`${origin}/api/auth/session`)).status, 200);
   });
 
   beforeEach(async () => {

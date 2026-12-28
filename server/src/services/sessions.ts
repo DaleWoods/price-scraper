@@ -1,4 +1,5 @@
 import { query } from '../db/pool.js';
+import { logger } from '../lib/logger.js';
 import { hashToken, newToken, type Person } from './people.js';
 
 /** Signed in until two weeks have gone by without opening the app. */
@@ -36,17 +37,25 @@ export async function whoseSession(token: unknown): Promise<{ person: Person; re
   );
   const row = rows[0];
   if (!row) return null;
-  if (row.due) {
+  return {
+    person: { id: Number(row.id), name: row.display_name, email: row.email, isAdmin: row.role === 'admin' },
+    renewed: row.due && (await renew(hash, row.id)),
+  };
+}
+
+/** Start the two weeks again. If that cannot be written down, they are still who they are. */
+async function renew(hash: string, userId: number): Promise<boolean> {
+  try {
     await query('UPDATE user_sessions SET expires_at = now() + make_interval(days => $2) WHERE token_hash = $1', [
       hash,
       SESSION_DAYS,
     ]);
-    await query('UPDATE users SET last_seen_at = now() WHERE id = $1', [row.id]);
+    await query('UPDATE users SET last_seen_at = now() WHERE id = $1', [userId]);
+    return true;
+  } catch (err) {
+    logger.warn('sessions', `could not renew a session: ${(err as Error).message}`);
+    return false;
   }
-  return {
-    person: { id: Number(row.id), name: row.display_name, email: row.email, isAdmin: row.role === 'admin' },
-    renewed: row.due,
-  };
 }
 
 export async function endSession(token: unknown): Promise<void> {

@@ -1,28 +1,28 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } from 'react';
+import { useCallback, useEffect, useMemo, useState, type FormEvent } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import {
   api,
   ApiError,
   formatMoney,
   relativeTime,
-  type BatchResult,
   type FeedIngestReport,
   type FeedJob,
   type FeedProgressItem,
   type LookupResult,
   type LookupStanding,
-  type RecentBatch,
   type RecentLookup,
 } from '../api';
 import { CompetitorLabel, CompetitorLogo } from '../components/CompetitorLogo';
 import { LeadTime, PriceTable, signedPct, StandingTiles } from '../components/prices';
 import { NoCompetitorsOn } from '../components/ProductDrawer';
 import { ProductImage } from '../components/ProductImage';
-import { RunProgressPanel } from '../components/RunProgress';
-import { Alert, Card, EmptyState, PriceAge, useToast } from '../components/ui';
+import { CheckEverything, RunProgressPanel } from '../components/RunProgress';
+import { Alert, Card, EmptyState, PriceAge } from '../components/ui';
+import { useLeaving, useLoaded } from '../loading';
 import { against, byGap, countStandings, lineFromLookup, offerFromLookup, type OurOffer, type TheirOffer } from '../priceLine';
 import { useIsAdmin } from '../session';
 import { parseSkuList } from '../skuList';
+import { verdictOn } from '../verdict';
 
 /**
  * Check prices: the whole app on one page.
@@ -41,60 +41,35 @@ export function CheckPage() {
 
   const [input, setInput] = useState('');
   const [submitting, setSubmitting] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-  const [result, setResult] = useState<LookupResult | null>(null);
-  const [recent, setRecent] = useState<RecentLookup[]>([]);
-  const timer = useRef<number | null>(null);
+  const [problem, setProblem] = useState<{ title: string; text: string } | null>(null);
+  const { data: lookups, reload: reloadRecent } = useLoaded(api.recentLookups);
+  const recent = lookups?.recent ?? [];
 
-  const loadRecent = useCallback(() => {
-    api
-      .recentLookups()
-      .then((response) => setRecent(response.recent))
-      .catch(() => undefined);
-  }, []);
-
+  // The product in the address, looked at again while it is being checked, so that prices appear as each competitor
+  // answers. A check of the same product again has a different time in the address, so it is a new question.
+  const startedAt = params.get('t');
+  const askResult = useMemo(() => (productId ? () => api.lookupResult(productId) : null), [productId, startedAt]);
+  const { data: result, error: notLoaded, missing } = useLoaded(askResult, {
+    every: ({ running }) => (running ? 2_500 : null),
+  });
+  const finished = result !== null && !result.running;
   useEffect(() => {
-    loadRecent();
-  }, [loadRecent]);
-
-  // Load the product in the address, and keep reloading while it is being
-  // checked, so prices appear as each competitor answers.
-  useEffect(() => {
-    if (!productId) {
-      setResult(null);
-      return;
-    }
-    let cancelled = false;
-    const load = async () => {
-      try {
-        const next = await api.lookupResult(productId);
-        if (cancelled) return;
-        setResult(next);
-        if (next.running) timer.current = window.setTimeout(load, 2500);
-        else loadRecent();
-      } catch (err) {
-        if (!cancelled) setError(err instanceof ApiError ? err.message : 'Could not load that product');
-      }
-    };
-    void load();
-    return () => {
-      cancelled = true;
-      if (timer.current) window.clearTimeout(timer.current);
-    };
-  }, [productId, params, loadRecent]);
+    if (finished) void reloadRecent();
+  }, [finished, reloadRecent]);
 
   const check = async (value: string) => {
     const text = value.trim();
     if (!text) return;
     setSubmitting(true);
-    setError(null);
+    setProblem(null);
     try {
       const { productId: id } = await api.lookup(text);
-      setResult(null);
-      // The timestamp makes a re-check of the same product reload it too.
       setParams({ product: String(id), t: String(Date.now()) });
     } catch (err) {
-      setError(err instanceof ApiError ? err.message : 'Could not start the check');
+      setProblem({
+        title: "Couldn't check that",
+        text: err instanceof ApiError ? err.message : 'Something went wrong.',
+      });
     } finally {
       setSubmitting(false);
     }
@@ -104,6 +79,12 @@ export function CheckPage() {
     event.preventDefault();
     void check(input);
   };
+
+  // Out of the address too, or it would be looked for again whenever the page is opened from there.
+  const listDeleted = useCallback(() => {
+    setProblem({ title: 'That list has been deleted', text: 'An Admin has cleared the lists checked so far. Upload it again to check it.' });
+    setParams({}, { replace: true });
+  }, [setParams]);
 
   return (
     <div className="page">
@@ -133,17 +114,29 @@ export function CheckPage() {
         </p>
       </section>
 
-      {error && (
-        <Alert tone="warn" title="Couldn't check that">
-          {error}
+      {problem && (
+        <Alert tone="warn" title={problem.title}>
+          {problem.text}
         </Alert>
+      )}
+
+      {missing ? (
+        <Alert tone="warn" title="That product is no longer in the app">
+          It has been deleted. Look it up again to check it.
+        </Alert>
+      ) : (
+        notLoaded && (
+          <Alert tone="danger" title={result ? 'The prices below may not be up to date' : "That product couldn't be loaded"}>
+            {notLoaded} Trying again…
+          </Alert>
+        )
       )}
 
       {result && <ResultCard result={result} onRecheck={() => void check(result.product.sku)} />}
 
-      {batchId && <BatchCard batchId={batchId} />}
+      {batchId && <BatchCard key={batchId} batchId={batchId} onDeleted={listDeleted} />}
 
-      {!result && !productId && !batchId && <RecentCard recent={recent} onOpen={setParams} />}
+      {!productId && !batchId && <RecentCard recent={recent} onOpen={setParams} />}
 
       <div className="check-grid">
         <ListCard onStarted={(id) => setParams({ list: String(id) })} />
@@ -247,57 +240,40 @@ function ListCard({ onStarted }: { onStarted: (batchId: number) => void }) {
   );
 }
 
-function BatchCard({ batchId }: { batchId: number }) {
-  const [batch, setBatch] = useState<BatchResult | null>(null);
-  const [error, setError] = useState<string | null>(null);
+function BatchCard({ batchId, onDeleted }: { batchId: number; onDeleted: () => void }) {
   const [standing, setStanding] = useState<LookupStanding | null>(null);
   const [sortByGap, setSortByGap] = useState(false);
-  // When the page last heard from the server, and whether it is struggling to.
-  const [updatedAt, setUpdatedAt] = useState<number | null>(null);
-  const [retrying, setRetrying] = useState(false);
-  const [, setTick] = useState(0);
 
+  const ask = useMemo(() => () => api.batch(batchId), [batchId]);
+  const {
+    data: batch,
+    error,
+    missing,
+    answeredAt,
+  } = useLoaded(ask, { every: ({ status }) => (status === 'finding' || status === 'checking' ? 3_000 : null) });
   useEffect(() => {
-    let cancelled = false;
-    let handle: number | null = null;
-    let loaded = false;
-    const load = async () => {
-      try {
-        const next = await api.batch(batchId);
-        if (cancelled) return;
-        loaded = true;
-        setBatch(next);
-        setUpdatedAt(Date.now());
-        setRetrying(false);
-        setError(null);
-        if (next.status === 'finding' || next.status === 'checking') handle = window.setTimeout(load, 3000);
-      } catch (err) {
-        if (cancelled) return;
-        // A failed refresh is not the end of the check: the server may be
-        // restarting or busy. Keep what is on screen, say so, and try again.
-        if (loaded) {
-          setRetrying(true);
-          handle = window.setTimeout(load, 5000);
-        } else {
-          setError(err instanceof ApiError ? err.message : 'Could not load that list');
-          handle = window.setTimeout(load, 8000);
-        }
-      }
-    };
-    // The "updated … ago" line counts up between refreshes.
+    if (missing) onDeleted();
+  }, [missing, onDeleted]);
+
+  // The "updated … ago" line counts up between looks.
+  const [, setTick] = useState(0);
+  useEffect(() => {
     const ticker = window.setInterval(() => setTick((n) => n + 1), 1000);
-    void load();
-    return () => {
-      cancelled = true;
-      if (handle) window.clearTimeout(handle);
-      window.clearInterval(ticker);
-    };
-  }, [batchId]);
+    return () => window.clearInterval(ticker);
+  }, []);
 
   const lines = useMemo(() => (batch?.products ?? []).map(lineFromLookup), [batch]);
 
-  if (error && !batch) return <Alert tone="danger">{error} Trying again…</Alert>;
-  if (!batch) return null;
+  if (missing) return null;
+  if (!batch) {
+    return (
+      error && (
+        <Alert tone="danger" title="That list couldn't be loaded">
+          {error} Trying again…
+        </Alert>
+      )
+    );
+  }
 
   const competitors =
     batch.products[0]?.competitors.map((c) => ({ slug: c.slug, name: c.name, hasLogo: c.hasLogo })) ?? [];
@@ -323,11 +299,11 @@ function BatchCard({ batchId }: { batchId: number }) {
           <span className="muted">Checked {relativeTime(batch.createdAt)}</span>
         )}
         <span className="grow" />
-        {(batch.status === 'finding' || batch.status === 'checking') && updatedAt != null && (
-          <span className={`xs ${retrying ? 'text-higher' : 'muted'}`}>
-            {retrying
-              ? 'The server is slow to answer — still trying. The check carries on regardless.'
-              : `Updated ${Math.max(0, Math.round((Date.now() - updatedAt) / 1000))}s ago`}
+        {(batch.status === 'finding' || batch.status === 'checking') && answeredAt != null && (
+          <span className={`xs ${error ? 'text-higher' : 'muted'}`}>
+            {error
+              ? 'The app is slow to answer. Still trying, and the check carries on regardless.'
+              : `Updated ${Math.max(0, Math.round((Date.now() - answeredAt) / 1000))}s ago`}
           </span>
         )}
         {batch.products.length > 0 && (
@@ -506,19 +482,19 @@ function FeedProgress({ job }: { job: FeedJob }) {
 
 function FeedsCard() {
   const isAdmin = useIsAdmin();
-  const toast = useToast();
   const [collecting, setCollecting] = useState(false);
   const [report, setReport] = useState<FeedIngestReport | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [job, setJob] = useState<FeedJob | null>(null);
   const [runWatch, setRunWatch] = useState(0);
+  const left = useLeaving();
 
   const collect = async (resume = false) => {
     setCollecting(true);
     setError(null);
     setReport(null);
     try {
-      setReport(await api.fetchFeeds(false, setJob, { resume }));
+      setReport(await api.fetchFeeds(left(), { onProgress: setJob, resume }));
     } catch (err) {
       const message = err instanceof ApiError ? err.message : 'Could not collect the feeds';
       // Not set up yet is a setting to add, not a failure; say which.
@@ -531,27 +507,10 @@ function FeedsCard() {
 
   // A collection already running (started before the page was opened or
   // reloaded) is picked up and followed, rather than looking idle.
+  const { data: found } = useLoaded(api.feedJob);
   useEffect(() => {
-    let cancelled = false;
-    api
-      .feedJob()
-      .then((current) => {
-        if (!cancelled && current.running) void collect(true);
-      })
-      .catch(() => undefined);
-    return () => {
-      cancelled = true;
-    };
-  }, []);
-
-  const checkAll = async () => {
-    try {
-      await api.startRun({ mode: 'both' });
-      setRunWatch((n) => n + 1);
-    } catch (err) {
-      toast(err instanceof ApiError ? err.message : 'Could not start the check', 'error');
-    }
-  };
+    if (found?.running && !collecting) void collect(true);
+  }, [found]);
 
   return (
     <Card
@@ -562,9 +521,7 @@ function FeedsCard() {
           <button type="button" className="btn btn--primary" disabled={collecting} onClick={() => void collect()}>
             {collecting ? 'Collecting…' : "Collect today's feeds"}
           </button>
-          <button type="button" className="btn" onClick={() => void checkAll()}>
-            Check every product now
-          </button>
+          <CheckEverything onStarted={() => setRunWatch((n) => n + 1)} />
         </>
       }
     >
@@ -641,13 +598,8 @@ function RecentCard({
   recent: RecentLookup[];
   onOpen: (params: Record<string, string>) => void;
 }) {
-  const [batches, setBatches] = useState<RecentBatch[]>([]);
-  useEffect(() => {
-    api
-      .recentBatches()
-      .then((response) => setBatches(response.batches))
-      .catch(() => undefined);
-  }, []);
+  const { data: lists } = useLoaded(api.recentBatches);
+  const batches = lists?.batches ?? [];
 
   if (recent.length === 0 && batches.length === 0) return null;
 
@@ -673,7 +625,9 @@ function RecentCard({
                   </div>
                 </td>
                 <td className="num">
-                  <span className="badge badge--neutral">{row.products.toLocaleString('en-GB')} products</span>
+                  <span className="badge badge--neutral">
+                    {row.products.toLocaleString('en-GB')} {row.products === 1 ? 'product' : 'products'}
+                  </span>
                 </td>
               </tr>
             ))}
@@ -712,107 +666,29 @@ function RecentCard({
 
 /* ---------- One product's result ------------------------------------------------- */
 
-/** The one sentence at the top of a result: where we stand, and against whom. */
-function Verdict({ result }: { result: LookupResult }) {
-  const { standing, cheapest } = result;
-  const found = result.competitors.filter((row) => row.status === 'found' && row.price != null);
-  const names = (rows: { name: string }[]) => rows.map((row) => row.name).join(' and ');
-  const gap = cheapest?.deltaAbs != null ? formatMoney(Math.abs(cheapest.deltaAbs)) : null;
-  const share = `(${Math.abs(cheapest?.deltaPct ?? 0).toFixed(1)}%)`;
-  // Out of stock and cheaper: worth knowing, but nobody can buy it there today.
-  const ours = result.product.price;
-  const cheaperButOut = found.filter((row) => row.inStock === false && ours != null && row.price! < ours - 0.005);
-  const alsoOut =
-    cheaperButOut.length > 0
-      ? ` ${names(cheaperButOut)} ${cheaperButOut.length === 1 ? 'is' : 'are'} cheaper than us but out of stock.`
-      : '';
+const VERDICT_ICON = { higher: '↓', equal: '=', lower: '✓', neutral: null };
 
-  if (standing === 'higher' && cheapest) {
-    const below = found.filter((row) => row.inStock !== false && row.price! < ours! - 0.005);
-    const theirs = found.find((row) => row.slug === cheapest.slug);
+/** The one sentence at the top of a result. */
+function VerdictLine({ result }: { result: LookupResult }) {
+  const verdict = verdictOn(result);
+  if (!verdict) {
     return (
-      <Sentence tone="higher" icon="↓" lead={`${cheapest.name} is ${gap} cheaper than us ${share}`}>
-        {found.length === 1
-          ? 'No other competitor has a price for it'
-          : `${below.length} of ${found.length} competitors selling it ${below.length === 1 ? 'charges' : 'charge'} less than us`}
-        {theirs?.onSale ? `. ${cheapest.name}'s price is a sale price` : ''}.{alsoOut}
-      </Sentence>
+      <div className="verdict verdict--neutral">
+        <span className="spinner" /> Checking every competitor for this exact product…
+      </div>
     );
   }
-  if (standing === 'equal' && cheapest) {
-    return (
-      <Sentence tone="equal" icon="=" lead={`Same price as ${cheapest.name}`}>
-        Nobody with it in stock charges less.{alsoOut}
-      </Sentence>
-    );
-  }
-  if (standing === 'lower' && cheapest) {
-    return (
-      <Sentence tone="lower" icon="✓" lead={`We're ${gap} cheaper than anyone else ${share}`}>
-        The next cheapest with it in stock is {cheapest.name}, at {formatMoney(cheapest.price)}.{alsoOut}
-      </Sentence>
-    );
-  }
-
-  const elsewhere = cheapest ? ` The cheapest competitor with it in stock is ${cheapest.name}, at ${formatMoney(cheapest.price)}.` : '';
-  switch (standing) {
-    case 'checking':
-      return (
-        <div className="verdict verdict--neutral">
-          <span className="spinner" /> Checking every competitor for this exact product…
-        </div>
-      );
-    case 'unavailable':
-      return <Sentence lead="Every competitor that lists it is out of stock">Their prices are shown below.</Sentence>;
-    case 'listed':
-      return (
-        <Sentence lead="A competitor lists it, but we couldn't read their price">
-          The page is linked below, so the price can be seen there.
-        </Sentence>
-      );
-    case 'ours_out_of_stock':
-      return <Sentence lead="We're out of stock">There is no live price of ours to compare.{elsewhere}</Sentence>;
-    case 'no_price':
-      return <Sentence lead="We have no price for it">There is nothing to compare with.{elsewhere}</Sentence>;
-    case 'not_sold':
-      return (
-        <Sentence lead="No competitor sells this exact product">
-          Nothing they list has the same barcode or manufacturer's reference.
-        </Sentence>
-      );
-    case 'could_not_check':
-      return (
-        <Sentence lead="We couldn't check every competitor">
-          {names(result.competitors.filter((row) => offerFromLookup(row).state === 'could_not_check'))} didn't answer, so
-          we can't say whether they sell it. The others don't.
-        </Sentence>
-      );
-    default:
-      return <Sentence lead="Not checked yet">Press Check again to look at every competitor.</Sentence>;
-  }
-}
-
-function Sentence({
-  tone = 'neutral',
-  icon,
-  lead,
-  children,
-}: {
-  tone?: 'higher' | 'equal' | 'lower' | 'neutral';
-  icon?: string;
-  lead: string;
-  children: ReactNode;
-}) {
+  const icon = VERDICT_ICON[verdict.tone];
   return (
-    <div className={`verdict verdict--${tone}`}>
+    <div className={`verdict verdict--${verdict.tone}`}>
       {icon && (
         <span className="verdict__icon" aria-hidden>
           {icon}
         </span>
       )}
       <div>
-        <strong>{lead}</strong>
-        <div className="small">{children}</div>
+        <strong>{verdict.lead}</strong>
+        <div className="small">{verdict.text}</div>
       </div>
     </div>
   );
@@ -975,7 +851,7 @@ function ResultCard({ result, onRecheck }: { result: LookupResult; onRecheck: ()
       </div>
 
       <div className="result__body">
-        <Verdict result={result} />
+        <VerdictLine result={result} />
         <PriceLadder ours={ours} offers={priced} />
 
         {priced.length + listed.length + checking.length > 0 && (

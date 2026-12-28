@@ -1,42 +1,24 @@
-import { useEffect, useRef, useState, type DragEvent } from 'react';
-import { api, ApiError, type Fascia, type FeedImportResult } from '../api';
+import { useRef, useState, type DragEvent } from 'react';
+import { api, ApiError, type FeedImportResult } from '../api';
 import { Alert, Card, Stat, useToast } from '../components/ui';
+import { useOurSites } from '../loading';
 
 export function ImportPage() {
   const toast = useToast();
   const inputRef = useRef<HTMLInputElement>(null);
-  /** Null until they have been fetched: a file chosen before then has no site to go to. */
-  const [fascias, setFascias] = useState<Fascia[] | null>(null);
-  const [fasciaCode, setFasciaCode] = useState('');
+  const { sites, site, choose, error: noSites } = useOurSites();
   const [dragging, setDragging] = useState(false);
   const [busy, setBusy] = useState(false);
   const [result, setResult] = useState<FeedImportResult | null>(null);
-  const [error, setError] = useState<string | null>(null);
+  const [problem, setProblem] = useState<{ title: string; text: string } | null>(null);
   const [file, setFile] = useState<File | null>(null);
 
-  useEffect(() => {
-    void (async () => {
-      try {
-        const response = await api.fascias();
-        setFascias(response.fascias);
-        setFasciaCode((current) => current || (response.fascias[0]?.code ?? ''));
-      } catch {
-        setFascias([]);
-        setError("The list of our sites couldn't be loaded. Refresh the page to try again.");
-      }
-    })();
-  }, []);
-
   const upload = async (selected: File) => {
-    if (!fasciaCode) {
-      setError('Choose which site this feed is for before uploading.');
-      return;
-    }
     setBusy(true);
-    setError(null);
+    setProblem(null);
     setResult(null);
     try {
-      const response = await api.importFeed(selected, fasciaCode);
+      const response = await api.importFeed(selected, site);
       setResult(response);
       toast(
         `${response.fascia.name}: ${response.pricesWritten.toLocaleString('en-GB')} products with a price, out of ` +
@@ -44,7 +26,14 @@ export function ImportPage() {
         'ok',
       );
     } catch (err) {
-      setError(err instanceof ApiError ? err.message : 'Feed import failed');
+      setProblem(
+        err instanceof ApiError && err.lost
+          ? {
+              title: "We can't tell whether that feed was loaded",
+              text: "The app didn't answer. Upload the same file again once it's back: loading it twice does no harm.",
+            }
+          : { title: 'That feed was not loaded', text: err instanceof ApiError ? err.message : 'Something went wrong.' },
+      );
     } finally {
       setBusy(false);
     }
@@ -67,12 +56,12 @@ export function ImportPage() {
             <select
               id="feed-fascia"
               className="select"
-              value={fasciaCode}
-              onChange={(event) => setFasciaCode(event.target.value)}
+              value={site}
+              onChange={(event) => choose(event.target.value)}
               style={{ width: 420, maxWidth: '100%' }}
             >
-              {!fascias?.length && <option value="">{fascias ? 'No sites' : 'Loading…'}</option>}
-              {(fascias ?? []).map((fascia) => (
+              {!sites && <option value="">{noSites ? "Couldn't be loaded. Trying again…" : 'Loading…'}</option>}
+              {(sites ?? []).map((fascia) => (
                 <option key={fascia.code} value={fascia.code}>
                   {fascia.name} ({fascia.code})
                   {fascia.priced > 0 ? ` — ${fascia.priced.toLocaleString('en-GB')} products now` : ''}
@@ -82,7 +71,8 @@ export function ImportPage() {
           </div>
         </div>
 
-        {fascias && (
+        {/* A file chosen before they are known would have no site to go to. */}
+        {sites && (
           <div
             onDragOver={(event: DragEvent) => {
               event.preventDefault();
@@ -119,6 +109,8 @@ export function ImportPage() {
                   setFile(selected);
                   void upload(selected);
                 }
+                // The same file can then be chosen again.
+                event.target.value = '';
               }}
             />
           </div>
@@ -137,9 +129,9 @@ export function ImportPage() {
         </p>
       </Card>
 
-      {error && (
-        <Alert tone="danger" title="Feed import failed">
-          {error}
+      {problem && (
+        <Alert tone="danger" title={problem.title}>
+          {problem.text}
         </Alert>
       )}
 

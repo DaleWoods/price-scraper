@@ -15,6 +15,7 @@ describe('why the database cannot be reached', () => {
       [error('password authentication failed for user "scraper"', '28P01'), /refused the user name or password/i],
       [error('database "prices" does not exist', '3D000'), /does not exist/i],
       [error('timeout exceeded when trying to connect'), /in time/i],
+      [error('Query read timeout'), /in time/i],
       [error('Connection terminated unexpectedly'), /closed the connection/i],
     ];
     for (const [err, says] of cases) {
@@ -169,6 +170,73 @@ describe('the app without its database', { skip: !DATABASE_URL && 'DATABASE_URL 
       );
     } finally {
       process.off('uncaughtException', wouldStop);
+      await door.open();
+    }
+  });
+
+  it('says whether anything can have been done about what was pressed', async () => {
+    const press = async () => {
+      const response = await fetch(`${origin}/api/alerts/0/acknowledge`, { method: 'POST' });
+      const { kind, nothingDone } = (await response.json()) as { kind?: string; nothingDone?: boolean };
+      return { status: response.status, kind, nothingDone };
+    };
+    assert.equal((await press()).status, 404, 'there is no such alert, so nothing is changed by any of this');
+    await quietly(async () => {
+      door.closeWhenAsked('UPDATE alerts');
+      assert.deepEqual(await press(), { status: 503, kind: 'database', nothingDone: false });
+      // Still away, so it does not even get as far as finding out who is asking.
+      assert.deepEqual(await press(), { status: 503, kind: 'database', nothingDone: true });
+    });
+    await door.open();
+    assert.equal((await press()).status, 404);
+  });
+
+  it('gives up on one that has gone silent, and can use it again afterwards', async () => {
+    const { getPool, query, withTransaction } = await import('../src/db/pool.ts');
+    const everyConnection = Array.from({ length: 10 });
+    // One question left hanging on each connection cut the app off from a
+    // database that was working again, until it was restarted.
+    await Promise.all(everyConnection.map(() => query('SELECT pg_sleep(0.1)')));
+    door.goQuiet();
+    const asked = Date.now();
+    for (const answer of await Promise.allSettled(everyConnection.map(() => query('SELECT 1', [], 300)))) {
+      assert.ok(answer.status === 'rejected' && answer.reason instanceof DatabaseUnreachableError);
+      assert.match(answer.reason.reason, /in time/i);
+    }
+    assert.ok(Date.now() - asked < 2_000);
+    assert.equal(getPool().totalCount, 0, 'a connection that went silent is not kept');
+    await door.close();
+    await door.open();
+    assert.equal((await query<{ one: number }>('SELECT 1 AS one')).rows[0]!.one, 1);
+
+    const halfway = withTransaction(async (client) => {
+      await client.query('SELECT 1');
+      door.goQuiet();
+      const last = { text: 'SELECT 1', query_timeout: 300 };
+      await client.query(last);
+    });
+    await assert.rejects(halfway, DatabaseUnreachableError);
+    assert.ok(Date.now() - asked < 5_000, 'and is not asked to undo anything');
+    await door.close();
+    await door.open();
+    assert.equal((await get('/api/auth/session')).status, 200);
+  });
+
+  it('tells whoever it is answering when it is restarted, and begins nothing new', async () => {
+    assert.equal((await get('/api/auth/session')).status, 200);
+    door.goQuiet();
+    const underWay = get('/api/auth/session');
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    availability.appIsStopping();
+    try {
+      const next = await get('/api/auth/session');
+      assert.deepEqual([next.status, JSON.parse(next.body).kind], [503, 'starting']);
+      await quietly(door.close);
+      const cutOff = await underWay;
+      // Not "starting", which says that nothing had been done about it yet.
+      assert.deepEqual([cutOff.status, JSON.parse(cutOff.body).kind], [503, 'app']);
+    } finally {
+      availability.databaseIsReady();
       await door.open();
     }
   });

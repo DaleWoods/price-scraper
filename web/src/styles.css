@@ -872,7 +872,7 @@ code {
 .toast-stack {
   position: fixed;
   right: var(--sp-6);
-  bottom: var(--sp-6);
+  bottom: calc(var(--sp-6) + var(--trouble-bar, 0px));
   z-index: 100;
   display: flex;
   flex-direction: column;
@@ -925,10 +925,8 @@ code {
 .trouble-bar p { margin: 0; }
 .trouble-bar__next { color: var(--text-muted); }
 .trouble-bar .login__steps ol { max-width: 860px; padding-bottom: var(--sp-2); }
-/* The end of the page can still be scrolled to. */
-body:has(.trouble-bar) { padding-bottom: 130px; }
-/* Messages about what was just pressed go above it. */
-.trouble-bar ~ .toast-stack { bottom: calc(var(--sp-6) + 120px); }
+/* It says how tall it is in --trouble-bar, so the end of the page, and of a product's panel, can still be scrolled to. */
+body { padding-bottom: var(--trouble-bar, 0px); }
 
 /* ---------- Drawer ---------- */
 
@@ -977,7 +975,7 @@ body:has(.trouble-bar) { padding-bottom: 130px; }
 .drawer__header .mono { color: var(--brand-200); }
 
 .drawer__body {
-  padding: var(--sp-6);
+  padding: var(--sp-6) var(--sp-6) calc(var(--sp-6) + var(--trouble-bar, 0px));
   overflow-y: auto;
   /* A flex child will not shrink below its content without this, so the body
      grew past the bottom of the screen instead of scrolling, and everything
@@ -1013,7 +1011,7 @@ body:has(.trouble-bar) { padding-bottom: 130px; }
   .answers__actions:empty { display: none; }
   .drawer__header { padding: var(--sp-4); }
   .drawer__header .drawer__image { width: 72px; height: 72px; }
-  .drawer__body { padding: var(--sp-4); }
+  .drawer__body { padding: var(--sp-4) var(--sp-4) calc(var(--sp-4) + var(--trouble-bar, 0px)); }
 }
 
 /* ---------- Utilities ---------- */

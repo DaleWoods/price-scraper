@@ -1,7 +1,7 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { Link, NavLink, Navigate, Route, Routes, useLocation } from 'react-router-dom';
 import { tokenFrom, troubleFrom, WELCOME, type Trouble } from './access';
-import { api, appIsBack, onAccessChanged, onUnusable, type SessionInfo } from './api';
+import { api, appIsBack, onAccessChanged, onDoubt, type SessionInfo } from './api';
 import { EmptyState, useToast } from './components/ui';
 import { AccountPage } from './pages/AccountPage';
 import { AlertsPage } from './pages/AlertsPage';
@@ -93,15 +93,46 @@ export function App() {
   const [trouble, setTrouble] = useState<Trouble | null>(null);
   /** How many times an Admin has pressed "I'm locked out" since anybody was last signed in. */
   const [lockedOut, setLockedOut] = useState(0);
+  /** The app password has just made somebody's account, and nobody is signed in here: its answer was lost on the way. */
+  const [accountMade, setAccountMade] = useState(false);
 
-  const loadSession = useCallback(async () => {
-    try {
-      setSession(await api.session());
+  /** How many times it has been asked who is here, and the latest one while it has no answer yet. */
+  const questions = useRef(0);
+  const asking = useRef<Promise<void> | null>(null);
+  /** How things stood when it was last asked. */
+  const before = useRef({ away: false, appPasswordWorked: false });
+
+  const loadSession = useCallback((): Promise<void> => {
+    const question = ++questions.current;
+    const asked = (async () => {
+      const answer = await api.session().then(
+        (found) => ({ found }),
+        (why: unknown) => ({ why }),
+      );
+      // It has been asked again since, after signing in for one. That is the answer that counts.
+      if (question !== questions.current) {
+        await asking.current;
+        return;
+      }
+      asking.current = null;
+      if ('why' in answer) {
+        before.current.away = true;
+        setTrouble(troubleFrom(answer.why));
+        return;
+      }
+      const { found } = answer;
+      if (found.state === 'signed_in') setAccountMade(false);
+      if (found.state === 'signed_out' && before.current.appPasswordWorked && !found.appPasswordWorks) {
+        setAccountMade(true);
+        setLockedOut(0);
+      }
+      setSession(found);
       setTrouble(null);
-      appIsBack();
-    } catch (err) {
-      setTrouble(troubleFrom(err));
-    }
+      appIsBack(before.current.away);
+      before.current = { away: false, appPasswordWorked: found.appPasswordWorks };
+    })();
+    asking.current = asked;
+    return asked;
   }, []);
 
   useEffect(() => {
@@ -111,8 +142,8 @@ export function App() {
   // Signed out, removed or no longer an Admin: find out, and show what they may see now.
   useEffect(() => onAccessChanged(() => void loadSession()), [loadSession]);
 
-  // The app or its database went away under a page that was open.
-  useEffect(() => onUnusable((err) => setTrouble((current) => current ?? troubleFrom(err))), []);
+  // Something a page asked for went unanswered. Only this can tell whether all of the app is away.
+  useEffect(() => onDoubt(() => void (asking.current ?? loadSession())), [loadSession]);
 
   // There is nothing to press while the app is down, so it is asked again until it answers.
   useEffect(() => {
@@ -160,6 +191,7 @@ export function App() {
         ) : (
           <LoginPage
             onSignedIn={signedIn}
+            accountMade={accountMade}
             lockedOut={lockedOut > 0}
             notChangedYet={lockedOut > 1 && !trouble}
             onLockedOut={async () => {

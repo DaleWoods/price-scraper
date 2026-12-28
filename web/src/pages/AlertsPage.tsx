@@ -1,7 +1,8 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useState } from 'react';
 import { api, ApiError, formatMoney, relativeTime, type AlertRow } from '../api';
-import { Alert, Card, EmptyState, TableSkeleton, useToast } from '../components/ui';
+import { Card, EmptyState, NotLoaded, useToast } from '../components/ui';
 import { CompetitorLabel } from '../components/CompetitorLogo';
+import { useLoaded } from '../loading';
 
 /** The three kinds of alert, and how each is presented. */
 const TYPE_COPY: Record<string, { label: string; badge: string; hint: string }> = {
@@ -38,40 +39,25 @@ export function AlertsPage({ onQueueChange }: { onQueueChange: () => void }) {
   const toast = useToast();
   const [state, setState] = useState('open');
   const [type, setType] = useState('all');
-  const [alerts, setAlerts] = useState<AlertRow[]>([]);
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState<string | null>(null);
   const [busyId, setBusyId] = useState<number | null>(null);
   const [bulkBusy, setBulkBusy] = useState(false);
 
-  const load = useCallback(async () => {
-    setLoading(true);
-    setError(null);
-    try {
-      const response = await api.alerts(state, type);
-      setAlerts(response.alerts);
-    } catch (err) {
-      setError(err instanceof ApiError ? err.message : 'Failed to load alerts');
-    } finally {
-      setLoading(false);
-    }
-  }, [state, type]);
-
-  useEffect(() => {
-    void load();
-  }, [load]);
+  const ask = useCallback(() => api.alerts(state, type), [state, type]);
+  const { data, error, reload } = useLoaded(ask);
+  const alerts = data?.alerts ?? [];
 
   const acknowledge = async (alertRow: AlertRow) => {
     setBusyId(alertRow.id);
     try {
       await api.acknowledgeAlert(alertRow.id);
-      setAlerts((current) => current.filter((row) => row.id !== alertRow.id));
-      onQueueChange();
+      await reload();
       toast(`Marked as seen: ${alertRow.internal_sku}.`, 'ok');
     } catch (err) {
       toast(err instanceof ApiError ? err.message : 'Could not mark that as seen', 'error');
+      void reload();
     } finally {
       setBusyId(null);
+      onQueueChange();
     }
   };
 
@@ -79,13 +65,14 @@ export function AlertsPage({ onQueueChange }: { onQueueChange: () => void }) {
     setBulkBusy(true);
     try {
       const result = await api.acknowledgeAllAlerts();
-      await load();
-      onQueueChange();
+      await reload();
       toast(`Marked ${result.acknowledged.toLocaleString('en-GB')} as seen.`, 'ok');
     } catch (err) {
       toast(err instanceof ApiError ? err.message : 'Could not mark them as seen', 'error');
+      void reload();
     } finally {
       setBulkBusy(false);
+      onQueueChange();
     }
   };
 
@@ -100,11 +87,9 @@ export function AlertsPage({ onQueueChange }: { onQueueChange: () => void }) {
         Marking one as seen takes it off this list for everybody.
       </p>
 
-      {error && <Alert tone="danger" title="Could not load alerts">{error}</Alert>}
-
       <Card
         title="Alerts"
-        subtitle={`${alerts.length} ${copy.label}`}
+        subtitle={data ? `${alerts.length} ${copy.label}` : undefined}
         actions={
           <>
             <select
@@ -135,8 +120,8 @@ export function AlertsPage({ onQueueChange }: { onQueueChange: () => void }) {
         }
         bodyless
       >
-        {loading ? (
-          <TableSkeleton columns={4} />
+        {!data ? (
+          <NotLoaded error={error} columns={4} />
         ) : alerts.length === 0 ? (
           <EmptyState mark="✓" title={state === 'open' ? 'No open alerts' : 'No alerts here'} body={copy.empty} />
         ) : (

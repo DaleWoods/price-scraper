@@ -291,26 +291,55 @@ describe('knowing whether a competitor sells something', { skip: !DATABASE_URL &
     assert.match(down.note ?? '', /list of their pages/);
   });
 
+  /** A list, once it has been checked. */
+  const answered = async (batchId: number) => {
+    const { getBatch } = await import('../src/services/lookupBatch.ts');
+    const deadline = Date.now() + 60_000;
+    for (;;) {
+      const batch = (await getBatch(batchId))!;
+      if (batch.status !== 'finding' && batch.status !== 'checking') return batch;
+      if (Date.now() > deadline) throw new Error('the list did not finish');
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    }
+  };
+
   it('a list is answered in the order it was given, whatever each line is', async () => {
-    const { startBatch, getBatch } = await import('../src/services/lookupBatch.ts');
+    const { startBatch } = await import('../src/services/lookupBatch.ts');
     await open(pages(6));
     await query(`UPDATE products SET mpn = 'LK-REF-4400' WHERE id = $1`, [ours.get('4')]);
     // A SKU, a barcode, a reference, a barcode of nothing we sell, and a SKU in another case.
     const { batchId } = await startBatch([`${SKU}5`, '7040000000012', 'LK REF 4400', '7040000000999', `${SKU.toUpperCase()}1`], 'mixed.xlsx');
     try {
-      const deadline = Date.now() + 60_000;
-      let batch = (await getBatch(batchId))!;
-      while (batch.status === 'finding' || batch.status === 'checking') {
-        if (Date.now() > deadline) throw new Error('the list did not finish');
-        await new Promise((resolve) => setTimeout(resolve, 50));
-        batch = (await getBatch(batchId))!;
-      }
+      const batch = await answered(batchId);
       assert.deepEqual(batch.products.map((result) => result.product.sku.replace(SKU, '')), ['5', '2', '4', '1']);
       assert.deepEqual(batch.unresolved, ['7040000000999']);
     } finally {
       await query('DELETE FROM scrape_runs WHERE id = (SELECT run_id FROM lookup_batches WHERE id = $1)', [batchId]);
       await query('DELETE FROM lookup_batches WHERE id = $1', [batchId]);
     }
+  });
+
+  it('a list sent twice is checked once', async () => {
+    const { startBatch } = await import('../src/services/lookupBatch.ts');
+    await open(pages(6));
+    const file = [`${SKU}1`, `${SKU}2`];
+    const send = async (values: string[], name = 'twice.xlsx', who = 'Sam') => (await startBatch(values, name, who)).batchId;
+    // A browser that loses its connection sends the same thing again by itself, and people press buttons twice.
+    const together = await Promise.all([send(file), send(file)]);
+    const again = await send(file);
+    assert.deepEqual([...together, again], Array(3).fill(again));
+    // Another file, and the same one from somebody else, are lists of their own.
+    const others = [await send([...file, `${SKU}3`]), await send(file, 'other.xlsx'), await send(file, 'twice.xlsx', 'Alex')];
+    assert.equal(new Set([again, ...others]).size, 4);
+
+    for (const list of [again, ...others]) await answered(list);
+    // Sent on purpose once it is finished: they want it checked again.
+    const afresh = await send(file);
+    assert.ok(![again, ...others].includes(afresh));
+    await answered(afresh);
+    const all = [again, ...others, afresh];
+    await query('DELETE FROM scrape_runs WHERE id IN (SELECT run_id FROM lookup_batches WHERE id = ANY($1::bigint[]))', [all]);
+    await query('DELETE FROM lookup_batches WHERE id = ANY($1::bigint[])', [all]);
   });
 
   it('without a list of their pages there is nowhere to look, which is not the same as not finding it', async () => {

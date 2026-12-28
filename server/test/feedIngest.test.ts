@@ -163,6 +163,19 @@ describe('feed ingest over FTP', { skip: !DATABASE_URL && 'DATABASE_URL not set'
     process.env.FEED_FTP_PATTERN_197 = 'goldsmiths_*.csv';
   });
 
+  it('says that a feed failed, when it is there and could not be fetched', async () => {
+    // It used to be counted with the ones that had not arrived yet.
+    publish('wos_broken.csv.gz', Buffer.from([0x1f, 0x8b, 1, 2, 3, 4]));
+    process.env.FEED_FTP_PATTERN_470 = 'wos_*';
+    try {
+      const report = await ingestFeedsFromSource({ force: true });
+      assert.equal(report.outcomes.find((entry) => entry.fasciaCode === '470')?.status, 'failed');
+      assert.equal(report.outcomes.find((entry) => entry.fasciaCode === '197')?.status, 'imported');
+    } finally {
+      delete process.env.FEED_FTP_PATTERN_470;
+    }
+  });
+
   it('reports a pattern that matches nothing without failing the others', async () => {
     process.env.FEED_FTP_PATTERN_470 = 'wos_*.csv';
     try {

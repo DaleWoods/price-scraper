@@ -101,12 +101,25 @@ export function isDue(options: {
   return { due: true, occurrence, reason: `due for ${occurrence}` };
 }
 
-async function lastRunAt(name: string): Promise<Date | null> {
-  const { rows } = await query<{ last_run_at: Date | null }>(
-    'SELECT last_run_at FROM scheduled_jobs WHERE name = $1',
-    [name],
+/**
+ * A job that says it is running, and that nobody has said they are working on
+ * for this long, was cut off. While it is being worked on, that is written down
+ * every minute (see `tick`).
+ */
+const CUT_OFF_MINUTES = 5;
+
+/** How many times one night's job may be begun. */
+const MOST_GOES = 3;
+
+async function lastRun(name: string): Promise<{ at: Date | null; cutOff: boolean; goes: number } | null> {
+  const { rows } = await query<{ at: Date | null; cut_off: boolean; goes: number }>(
+    `SELECT last_run_at AS at, goes,
+            coalesce(last_status = 'running' AND updated_at < now() - make_interval(mins => $2), FALSE) AS cut_off
+       FROM scheduled_jobs WHERE name = $1`,
+    [name, CUT_OFF_MINUTES],
   );
-  return rows[0]?.last_run_at ?? null;
+  const row = rows[0];
+  return row ? { at: row.at, cutOff: row.cut_off, goes: row.goes } : null;
 }
 
 async function recordRun(
@@ -129,36 +142,47 @@ async function recordRun(
 }
 
 /**
- * How long a job may sit marked 'running' before it is assumed abandoned.
- *
- * Without this the claim is a one-way door: a process killed mid-scan — a
- * deploy, an out-of-memory, a platform restart — leaves the row saying
- * 'running' with nothing running, and the nightly job never fires again. That
- * failure is completely silent, which makes it the worst kind. A real scan
- * taking longer than this is pathological in its own right.
- */
-const STALE_CLAIM_HOURS = 12;
-
-/**
  * Claim tonight's run before doing any of it.
  *
  * The timestamp is written up front rather than on completion, and only if no
- * one else holds the claim. A scrape takes hours; recording it afterwards
- * would leave every tick in between seeing a job that has not run and starting
- * another one.
+ * one else holds the claim. Collecting the feeds takes a while; recording it
+ * afterwards would leave every tick in between seeing a job that has not run and
+ * starting another one.
+ *
+ * A claim that was cut off can be taken over. Without that it is a one-way door:
+ * a restart leaves the row saying 'running' with nothing running, and the night
+ * is lost without anybody being told.
  */
-async function claim(name: string, occurrence: string): Promise<boolean> {
+export async function claim(name: string, occurrence: string): Promise<boolean> {
   const { rows } = await query<{ name: string }>(
-    `INSERT INTO scheduled_jobs (name, last_run_at, last_status, last_detail, updated_at)
-     VALUES ($1, now(), 'running', $2, now())
+    `INSERT INTO scheduled_jobs (name, last_run_at, last_status, last_detail, goes, updated_at)
+     VALUES ($1, now(), 'running', $2, 1, now())
      ON CONFLICT (name) DO UPDATE
-       SET last_run_at = now(), last_status = 'running', last_detail = $2, updated_at = now()
+       SET last_run_at = now(), last_status = 'running', last_detail = $2, updated_at = now(),
+           goes = CASE WHEN scheduled_jobs.last_status = 'running' AND scheduled_jobs.last_detail = $2
+                       THEN scheduled_jobs.goes + 1 ELSE 1 END
        WHERE scheduled_jobs.last_status IS DISTINCT FROM 'running'
-          OR scheduled_jobs.last_run_at < now() - ($3::int * interval '1 hour')
+          OR scheduled_jobs.updated_at < now() - make_interval(mins => $3)
      RETURNING name`,
-    [name, `claimed ${occurrence}`, STALE_CLAIM_HOURS],
+    [name, `claimed ${occurrence}`, CUT_OFF_MINUTES],
   );
   return rows.length > 0;
+}
+
+/** What came of the feeds, leaving out what did not happen: "Feeds: 1 new, 2 already up to date". */
+export function feedsInWords(outcomes: { status: 'imported' | 'unchanged' | 'missing' | 'failed' }[]): string {
+  const said = (
+    [
+      ['imported', 'new'],
+      ['unchanged', 'already up to date'],
+      ['missing', 'not there yet'],
+      ['failed', 'failed'],
+    ] as const
+  )
+    .map(([status, words]) => [outcomes.filter((entry) => entry.status === status).length, words] as const)
+    .filter(([count]) => count > 0)
+    .map(([count, words]) => `${count} ${words}`);
+  return `Feeds: ${said.join(', ')}`;
 }
 
 /** Collect feeds, then scan. Exported so Admin can trigger it by hand. */
@@ -172,21 +196,18 @@ export async function runNightlyJob(startedBy: string | null = null): Promise<{ 
     logger.warn('scheduler', `own-site index not refreshed: ${(err as Error).message}`);
   });
 
-  const ingest = await ingestFeedsFromSource();
-  if (!ingest.configured) {
-    summary.feeds = 'Feeds not collected: the app has not been told where they are';
-    logger.warn('scheduler', summary.feeds);
-  } else {
-    const imported = ingest.outcomes.filter((entry) => entry.status === 'imported').length;
-    const failed = ingest.outcomes.filter((entry) => entry.status === 'failed').length;
-    const unchanged = ingest.outcomes.length - imported - failed;
-    summary.feeds =
-      `Feeds: ${imported} new, ${unchanged} already up to date or not there yet` + (failed > 0 ? `, ${failed} failed` : '');
+  // The check goes ahead whatever comes of the feeds. A stale catalogue is a much
+  // smaller problem than a night with no competitor prices at all, and
+  // yesterday's products are still broadly the right ones.
+  try {
+    const ingest = await ingestFeedsFromSource();
+    summary.feeds = ingest.configured
+      ? feedsInWords(ingest.outcomes)
+      : 'Feeds not collected: the app has not been told where they are';
+  } catch (err) {
+    summary.feeds = `Feeds not collected: ${(err as Error).message}`;
   }
 
-  // Deliberately not conditional on the feed import succeeding. A stale
-  // catalogue is a much smaller problem than a night with no competitor
-  // prices at all, and yesterday's products are still broadly the right ones.
   const underWay = getActiveRunId();
   if (underWay !== null) {
     // Most likely one that a restart cut off and the app has picked up again.
@@ -202,16 +223,28 @@ export async function runNightlyJob(startedBy: string | null = null): Promise<{ 
 
 let timer: NodeJS.Timeout | null = null;
 
-async function tick(): Promise<void> {
+/** Whether tonight's job is being worked on here. */
+let working = false;
+
+export async function tick(): Promise<void> {
   try {
+    if (working) {
+      await query('UPDATE scheduled_jobs SET updated_at = now() WHERE name = $1', [NIGHTLY_JOB]);
+      return;
+    }
+    const last = await lastRun(NIGHTLY_JOB);
     const check = isDue({
       now: new Date(),
       at: env.scheduleAt,
       timeZone: env.scheduleTimeZone,
-      lastRunAt: await lastRunAt(NIGHTLY_JOB),
+      lastRunAt: last?.cutOff ? null : (last?.at ?? null),
       catchUpHours: env.scheduleCatchUpHours,
     });
 
+    if (last?.cutOff && (!check.due || last.goes >= MOST_GOES)) {
+      await recordRun(NIGHTLY_JOB, 'failed', 'The app restarted before this was finished. It runs again the next night.', 0);
+      return;
+    }
     if (!check.due) return;
     if (!(await claim(NIGHTLY_JOB, check.occurrence))) {
       logger.info('scheduler', 'another run is already in progress; standing down');
@@ -220,6 +253,7 @@ async function tick(): Promise<void> {
 
     logger.info('scheduler', `starting the nightly job (${check.reason})`);
     const startedAt = Date.now();
+    working = true;
 
     // Tonight has been claimed, so nothing else will do it: if the database goes
     // away meanwhile, wait for it.
@@ -237,6 +271,8 @@ async function tick(): Promise<void> {
         await recordRun(NIGHTLY_JOB, 'failed', (err as Error).message, Date.now() - startedAt);
         logger.error('scheduler', `nightly job failed: ${(err as Error).message}`, err);
       }
+    }).finally(() => {
+      working = false;
     });
   } catch (err) {
     // A tick must never throw: an unhandled rejection here would take the

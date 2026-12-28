@@ -343,9 +343,10 @@ export async function fetchNewestFeeds(
     /**
      * Asked before each download. True skips the file: the Goldsmiths feed is
      * 388 MB, and fetching it only to find it was imported yesterday is a
-     * waste of minutes and bandwidth.
+     * waste of minutes and bandwidth. It answers from what is already known:
+     * a feed server hangs up on somebody who leaves it waiting.
      */
-    skip?: (fasciaCode: string, signature: string) => Promise<boolean>;
+    skip?: (fasciaCode: string, signature: string) => boolean;
     /** Told about each file found, then how much of it has arrived, every second. */
     onFile?: (fasciaCode: string, file: RemoteFile) => void;
     onDownload?: (fasciaCode: string, bytes: number) => void;
@@ -356,6 +357,8 @@ export async function fetchNewestFeeds(
     pattern: string;
     feed: FetchedFeed | null;
     error: string | null;
+    /** There is no such file on the server, which is not the same as one that could not be fetched. */
+    notThere?: boolean;
     skipped?: { filename: string; signature: string };
   }[]
 > {
@@ -379,13 +382,14 @@ export async function fetchNewestFeeds(
             pattern,
             feed: null,
             error: `No file matching "${pattern}" in ${config.directory}`,
+            notThere: true,
           });
           continue;
         }
 
         options.onFile?.(fasciaCode, file);
         const signature = fileSignature(file);
-        if (await options.skip?.(fasciaCode, signature)) {
+        if (options.skip?.(fasciaCode, signature)) {
           results.push({
             fasciaCode,
             pattern,

@@ -48,7 +48,7 @@ export function whyUnreachable(err: unknown): string | null {
     if (known) return known;
   }
   const message = err instanceof Error ? err.message : '';
-  if (/timeout/i.test(message) && /connect/i.test(message)) return 'It did not answer in time.';
+  if (/timeout/i.test(message) && /connect|read/i.test(message)) return 'It did not answer in time.';
   if (/connection terminated|connection ended/i.test(message)) return 'It closed the connection.';
   return null;
 }

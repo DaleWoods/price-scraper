@@ -41,6 +41,8 @@ export function CompetitorLogoUpload({
       toast(`${displayName} logo updated.`, 'ok');
     } catch (err) {
       toast(err instanceof ApiError ? err.message : 'Logo upload failed', 'error');
+      setVersion((v) => v + 1);
+      void onChange();
     } finally {
       setBusy(false);
     }

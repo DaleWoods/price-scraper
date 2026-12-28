@@ -31,7 +31,13 @@ export function AccountPage() {
       setNext('');
       toast('Your password has been changed.', 'ok');
     } catch (err) {
-      setError(err instanceof ApiError ? err.message : 'The app did not answer. Try again in a moment.');
+      const answered = err instanceof ApiError && !err.lost;
+      setError(
+        answered
+          ? err.message
+          : "The app didn't answer. Press the button again. If it then says your current password is wrong, the " +
+              'change had gone through, and the new one is your password.',
+      );
     } finally {
       setBusy(false);
     }

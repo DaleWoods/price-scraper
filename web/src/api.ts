@@ -721,25 +721,44 @@ export interface RunItem {
   competitor_name: string | null;
 }
 
-export class ApiError extends Error {
-  readonly status: number;
-  readonly kind: string | undefined;
+/** What is known about a request that went wrong, besides the words for it. */
+interface WhatWentWrong {
+  /**
+   * Which sort of trouble it is. `app`: the app itself was not reached, or its
+   * answer was not. `starting` and `database`: it was, and cannot be used yet.
+   */
+  kind?: string;
   /**
    * Set when the failure was a block the server could classify. The message
    * alone says a request failed; this says which wall it was and what would
    * get past it, which is the part worth putting on screen.
    */
-  readonly diagnosis: BlockDiagnosis | undefined;
+  diagnosis?: BlockDiagnosis;
   /** Why the app can't reach its database, when that is what went wrong. */
-  readonly reason: string | undefined;
+  reason?: string;
+  /** Something was sent to be done, and nobody can tell whether it was. */
+  lost?: boolean;
+  /** It was turned away before anything was done about it. */
+  nothingDone?: boolean;
+}
 
-  constructor(message: string, status: number, kind?: string, diagnosis?: BlockDiagnosis, reason?: string) {
+export class ApiError extends Error implements WhatWentWrong {
+  readonly status: number;
+  readonly kind: string | undefined;
+  readonly diagnosis: BlockDiagnosis | undefined;
+  readonly reason: string | undefined;
+  readonly lost: boolean;
+  readonly nothingDone: boolean;
+
+  constructor(message: string, status: number, more: WhatWentWrong = {}) {
     super(message);
     this.name = 'ApiError';
     this.status = status;
-    this.kind = kind;
-    this.diagnosis = diagnosis;
-    this.reason = reason;
+    this.kind = more.kind;
+    this.diagnosis = more.diagnosis;
+    this.reason = more.reason;
+    this.lost = more.lost ?? false;
+    this.nothingDone = more.nothingDone ?? false;
   }
 }
 
@@ -756,37 +775,41 @@ export function onAccessChanged(tell: () => void): () => void {
   };
 }
 
-let unusable: ((why: ApiError) => void) | null = null;
-let outage: { over: Promise<void>; end: () => void } | null = null;
+let doubted: (() => void) | null = null;
+let findingOut: { over: Promise<boolean>; end: (wasAway: boolean) => void } | null = null;
 
 /**
- * Be told when a page that is open cannot reach the app, or the app its
- * database. Whoever is told finds out when that is over and calls `appIsBack`:
- * everything the pages asked for meanwhile has been waiting for it.
+ * Be told when something went unanswered. Whoever is told finds out whether the
+ * app can be used, because one thing failing does not mean that all of it is
+ * away, and calls `appIsBack` once it can: what the pages asked for meanwhile
+ * has been waiting for that.
  */
-export function onUnusable(tell: (why: ApiError) => void): () => void {
-  unusable = tell;
+export function onDoubt(tell: () => void): () => void {
+  doubted = tell;
   return () => {
-    if (unusable === tell) unusable = null;
+    if (doubted === tell) doubted = null;
   };
 }
 
-export function appIsBack(): void {
-  outage?.end();
-  outage = null;
+/** The app can be used. `wasAway` when it could not be until now, and not when it was there all along. */
+export function appIsBack(wasAway: boolean): void {
+  // What was sent before it went away is not going to be answered now.
+  if (wasAway) for (const request of unanswered) request.abort();
+  findingOut?.end(wasAway);
+  findingOut = null;
 }
 
-/** Say what is wrong, and wait until it has been put right. */
-function untilItIsBack(why: ApiError): Promise<void> {
-  if (!outage) {
-    let end = () => {};
-    const over = new Promise<void>((resolve) => {
+/** Have it found out whether the app can be used, and wait until it can. Says whether it had been away. */
+function untilUsable(): Promise<boolean> {
+  if (!findingOut) {
+    let end = (_wasAway: boolean) => {};
+    const over = new Promise<boolean>((resolve) => {
       end = resolve;
     });
-    outage = { over, end };
+    findingOut = { over, end };
+    doubted?.();
   }
-  unusable?.(why);
-  return outage.over;
+  return findingOut.over;
 }
 
 /** Whether the app could not be used at all, whatever had been asked of it. */
@@ -796,11 +819,28 @@ function isOutage(err: unknown): err is ApiError {
 
 /** How long one that was only cut off waits before it is asked again. */
 const BLIP_MS = 1_500;
-/** Something that fails every time although the app is up is shown as having failed. */
-const MOST_GOES = 3;
+/** Without an answer for this long, somebody should see whether the app is still there. */
+const DOUBT_MS = 10_000;
+/** How long whoever draws the page waits to hear whether it is. */
+const SESSION_MS = 20_000;
+/** How long a page waits for what it asked to see. The server itself gives up after a minute. */
+const LOOK_MS = 75_000;
+/** How long whoever pressed a button waits. An app that was asleep takes a minute to wake, and the press is kept for it. */
+const PRESS_MS = 2 * 60_000;
+/** The same for work that can take minutes: a whole feed, or trying every page of a site. */
+const LONG_MS = 15 * 60_000;
 
 /** What pages are waiting to be told: one that asks every few seconds must not pile up. */
 const waiting = new Map<string, Promise<unknown>>();
+/** What has been sent, is not answered yet, and may be sent again. */
+const unanswered = new Set<AbortController>();
+
+interface How {
+  /** How long to wait for the answer, when it is known to take its time. */
+  within?: number;
+  /** Something sent to be done that does no harm if it is done twice, so it need not be the person who tries again. */
+  harmless?: boolean;
+}
 
 /**
  * Ask the server for something, or have it do something.
@@ -809,58 +849,105 @@ const waiting = new Map<string, Promise<unknown>>();
  * carries on by itself. Something to be *done* is not sent twice: it may have
  * been done before the answer was lost. Whoever pressed the button is told.
  */
-async function request<T>(path: string, init?: RequestInit): Promise<T> {
-  // How whoever draws the page finds out that the app is back: this one has to be answered now.
-  if (path === '/api/auth/session') return ask<T>(path, init);
+async function request<T>(path: string, init?: RequestInit, how: How = {}): Promise<T> {
+  const looking = (init?.method ?? 'GET') === 'GET';
+  const again = looking || how.harmless === true;
+  const send = () => ask<T>(path, init, how.within ?? (looking ? LOOK_MS : PRESS_MS), again);
+  if (!again) return await sendOnce(send);
 
-  if ((init?.method ?? 'GET') !== 'GET') {
-    try {
-      return await ask<T>(path, init);
-    } catch (err) {
-      if (!isOutage(err) || !unusable) throw err;
-      const over = untilItIsBack(err);
-      // Turned away while it was starting up, before anything was done about it.
-      if (err.kind !== 'starting') throw err;
-      await over;
-      return ask<T>(path, init);
-    }
-  }
-
-  const already = waiting.get(path);
+  const already = looking ? waiting.get(path) : undefined;
   if (already) return already as Promise<T>;
   try {
-    return await ask<T>(path, init);
+    return await send();
   } catch (err) {
-    if (!isOutage(err) || !unusable) throw err;
-    const again = waiting.get(path) ?? askAgain(path, init, err).finally(() => waiting.delete(path));
-    waiting.set(path, again);
-    return again as Promise<T>;
+    if (!isOutage(err) || !doubted) throw err;
+    if (!looking) return await keepAsking(send, err);
+    const answer = waiting.get(path) ?? keepAsking(send, err).finally(() => waiting.delete(path));
+    waiting.set(path, answer);
+    return answer as Promise<T>;
   }
 }
 
-async function askAgain(path: string, init: RequestInit | undefined, first: ApiError): Promise<unknown> {
+/** Ask again until there is an answer, for as long as the app is away. */
+async function keepAsking<T>(send: () => Promise<T>, first: ApiError): Promise<T> {
   let why = first;
-  for (let go = 1; go <= MOST_GOES; go += 1) {
-    // Cut off once is no reason to alarm anybody: a computer waking up, a restart behind the scenes.
-    if (go === 1 && why.kind === 'app') await new Promise((resolve) => setTimeout(resolve, BLIP_MS));
-    else await untilItIsBack(why);
+  // Cut off once is no reason to alarm anybody: a computer waking up, a restart behind the scenes.
+  if (why.kind === 'app') {
+    await pause(BLIP_MS);
     try {
-      return await ask(path, init);
+      return await send();
     } catch (err) {
       if (!isOutage(err)) throw err;
       why = err;
     }
   }
-  throw why;
+  let failedAlone = 0;
+  for (;;) {
+    if (!(await untilUsable())) {
+      // Everything else works. Something that fails every time all the same is shown as having failed.
+      failedAlone += 1;
+      if (failedAlone > 1) throw why;
+      await pause(2 * BLIP_MS);
+    }
+    try {
+      return await send();
+    } catch (err) {
+      if (!isOutage(err)) throw err;
+      why = err;
+    }
+  }
 }
 
-/** One request, and its answer. */
-async function ask<T>(path: string, init?: RequestInit): Promise<T> {
+/** Send something to be done, once. If nobody can tell whether it was, that is what is said. */
+async function sendOnce<T>(send: () => Promise<T>): Promise<T> {
+  for (;;) {
+    try {
+      return await send();
+    } catch (err) {
+      if (!isOutage(err)) throw err;
+      const usable = doubted ? untilUsable() : null;
+      // Turned away while the app was starting up, which takes seconds: sent once it has.
+      if (err.kind !== 'starting' || !usable) throw notDone(err);
+      await usable;
+    }
+  }
+}
+
+/** What to tell whoever pressed the button. It still has to be true once the app is back. */
+function notDone(err: ApiError): ApiError {
+  const { status, kind, reason } = err;
+  if (err.nothingDone) {
+    return new ApiError("The app can't reach its database, so that wasn't done. Press it again once it's back.", status, {
+      kind,
+      reason,
+      nothingDone: true,
+    });
+  }
+  const why = kind === 'database' ? 'The app lost touch with its database' : "The app didn't answer";
+  return new ApiError(`${why}, so we can't tell whether that was done. Look before you press it again.`, status, {
+    kind,
+    reason,
+    lost: true,
+  });
+}
+
+const pause = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+
+/** One request, and its answer. `again`: it may be sent again if the app turns out to have been away. */
+async function ask<T>(path: string, init: RequestInit | undefined, within: number, again: boolean): Promise<T> {
+  const given = new AbortController();
+  const timers = [
+    setTimeout(() => given.abort(), within),
+    // Slow, or lost on its way: only asking something else can tell.
+    setTimeout(() => void (doubted && untilUsable()), DOUBT_MS),
+  ];
+  if (again) unanswered.add(given);
   let response: Response;
   let text: string;
   try {
     response = await fetch(path, {
       ...init,
+      signal: given.signal,
       headers: {
         ...(init?.body instanceof FormData ? {} : { 'content-type': 'application/json' }),
         ...init?.headers,
@@ -868,7 +955,13 @@ async function ask<T>(path: string, init?: RequestInit): Promise<T> {
     });
     text = await response.text();
   } catch {
-    throw new ApiError('The app did not answer. Try again in a moment.', 0, 'app', undefined, 'It did not answer.');
+    throw new ApiError("The app didn't answer.", 0, {
+      kind: 'app',
+      reason: 'It did not answer.',
+    });
+  } finally {
+    timers.forEach(clearTimeout);
+    unanswered.delete(given);
   }
 
   let payload: unknown = null;
@@ -884,23 +977,18 @@ async function ask<T>(path: string, init?: RequestInit): Promise<T> {
       console.warn(`Non-JSON response from ${path} (${response.status}):`, text.slice(0, 2000));
       const error = `The server sent back something unexpected (HTTP ${response.status}).`;
       // A page where our answer should be, or a failure that is not ours: the app itself was not reached.
-      throw new ApiError(error, response.status, response.ok || response.status >= 500 ? 'app' : undefined);
+      throw new ApiError(error, response.status, { kind: response.ok || response.status >= 500 ? 'app' : undefined });
     }
   }
 
   if (!response.ok) {
-    const body = payload as
-      | { error?: string; kind?: string; reason?: string; diagnosis?: BlockDiagnosis | null }
-      | null;
+    const body = payload as (Omit<WhatWentWrong, 'diagnosis'> & { error?: string; diagnosis?: BlockDiagnosis | null }) | null;
     // Signed out, or no longer allowed: the page around this one is out of date.
     if ((response.status === 401 || response.status === 403) && !path.startsWith('/api/auth/')) accessChanged?.();
-    throw new ApiError(
-      body?.error ?? `Request failed (${response.status})`,
-      response.status,
-      body?.kind,
-      body?.diagnosis ?? undefined,
-      body?.reason,
-    );
+    throw new ApiError(body?.error ?? `Request failed (${response.status})`, response.status, {
+      ...body,
+      diagnosis: body?.diagnosis ?? undefined,
+    });
   }
 
   return payload as T;
@@ -992,7 +1080,6 @@ export interface BatchResult {
 export interface RecentBatch {
   id: number;
   fileName: string | null;
-  status: string;
   total: number;
   products: number;
   startedBy?: string | null;
@@ -1040,31 +1127,48 @@ export const api = {
   readListFile: (file: File) => {
     const form = new FormData();
     form.append('file', file);
-    return request<{ values: string[] }>('/api/lookup/read-list', { method: 'POST', body: form });
+    return request<{ values: string[] }>(
+      '/api/lookup/read-list',
+      { method: 'POST', body: form },
+      { harmless: true, within: LONG_MS },
+    );
   },
+  /** The server takes the same list sent twice for one list. */
   lookupBatch: (values: string[], fileName: string | null) =>
-    request<{ batchId: number }>('/api/lookup/batch', {
-      method: 'POST',
-      body: JSON.stringify({ values, fileName }),
-    }),
+    request<{ batchId: number }>(
+      '/api/lookup/batch',
+      { method: 'POST', body: JSON.stringify({ values, fileName }) },
+      { harmless: true },
+    ),
   batch: (id: number) => request<BatchResult>(`/api/lookup/batch/${id}`),
   recentBatches: () => request<{ batches: RecentBatch[] }>('/api/lookup/batches'),
   lookup: (query: string) =>
-    request<{ productId: number }>('/api/lookup', { method: 'POST', body: JSON.stringify({ query }) }),
+    request<{ productId: number }>(
+      '/api/lookup',
+      { method: 'POST', body: JSON.stringify({ query }) },
+      { harmless: true },
+    ),
   lookupResult: (productId: number) => request<LookupResult>(`/api/lookup/${productId}`),
   recentLookups: () => request<{ recent: RecentLookup[] }>('/api/lookup/recent'),
-  session: () => request<SessionInfo>('/api/auth/session'),
+  /** How whoever draws the page finds out whether the app can be used, so it never waits for the app to be back. */
+  session: () => ask<SessionInfo>('/api/auth/session', undefined, SESSION_MS, false),
   login: (email: string, password: string) =>
-    request<{ person: Person }>('/api/auth/login', { method: 'POST', body: JSON.stringify({ email, password }) }),
-  logout: () => request<unknown>('/api/auth/logout', { method: 'POST' }),
+    request<{ person: Person }>(
+      '/api/auth/login',
+      { method: 'POST', body: JSON.stringify({ email, password }) },
+      { harmless: true },
+    ),
+  logout: () => request<unknown>('/api/auth/logout', { method: 'POST' }, { harmless: true }),
   /** Make the first Admin, or let one who is locked out back in, with the app password. */
   setUp: (body: { appPassword: string; name: string; email: string; password: string }) =>
     request<{ person: Person }>('/api/auth/set-up', { method: 'POST', body: JSON.stringify(body) }),
+  /** Only a question. It is sent as a POST to keep the secret part of the link out of the address. */
   whoseLink: (token: string) =>
-    request<{ name: string; email: string; hasPassword: boolean }>('/api/auth/link', {
-      method: 'POST',
-      body: JSON.stringify({ token }),
-    }),
+    request<{ name: string; email: string; hasPassword: boolean }>(
+      '/api/auth/link',
+      { method: 'POST', body: JSON.stringify({ token }) },
+      { harmless: true },
+    ),
   acceptLink: (token: string, password: string) =>
     request<{ person: Person }>('/api/auth/link/accept', { method: 'POST', body: JSON.stringify({ token, password }) }),
   changePassword: (current: string, next: string) =>
@@ -1073,9 +1177,15 @@ export const api = {
   people: () => request<{ people: ListedPerson[] }>('/api/people'),
   addPerson: (body: { name: string; email: string; isAdmin: boolean }) =>
     request<{ person: Person; link: OneTimeLink }>('/api/people', { method: 'POST', body: JSON.stringify(body) }),
-  newLink: (id: number) => request<{ person: Person; link: OneTimeLink }>(`/api/people/${id}/link`, { method: 'POST' }),
+  /** Each one replaces the one before it, so one whose answer was lost is no loss. */
+  newLink: (id: number) =>
+    request<{ person: Person; link: OneTimeLink }>(`/api/people/${id}/link`, { method: 'POST' }, { harmless: true }),
   setAdmin: (id: number, isAdmin: boolean) =>
-    request<{ person: Person }>(`/api/people/${id}`, { method: 'PATCH', body: JSON.stringify({ isAdmin }) }),
+    request<{ person: Person }>(
+      `/api/people/${id}`,
+      { method: 'PATCH', body: JSON.stringify({ isAdmin }) },
+      { harmless: true },
+    ),
   removePerson: (id: number) => request<{ removed: Person }>(`/api/people/${id}`, { method: 'DELETE' }),
   activity: () => request<{ activity: ActivityLine[] }>('/api/people/activity'),
 
@@ -1093,7 +1203,7 @@ export const api = {
     request<{ deleted: number; observationsKept: number }>(`/api/runs/${id}`, { method: 'DELETE' }),
 
   deleteFinishedRuns: () =>
-    request<{ deleted: number; skippedRunning: boolean }>('/api/runs', { method: 'DELETE' }),
+    request<{ deleted: number; skippedRunning: boolean }>('/api/runs', { method: 'DELETE' }, { within: LONG_MS }),
 
   fascias: () => request<{ fascias: Fascia[] }>('/api/admin/fascias'),
 
@@ -1125,7 +1235,7 @@ export const api = {
     }),
 
   deleteAllProducts: () =>
-    request<{ deleted: number }>('/api/products', { method: 'DELETE' }),
+    request<{ deleted: number }>('/api/products', { method: 'DELETE' }, { within: LONG_MS }),
 
   removeProductComparisons: (productId: number) =>
     request<{ observationsRemoved: number; matchesRemoved: number }>(
@@ -1137,6 +1247,7 @@ export const api = {
     request<{ observationsRemoved: number; matchesRemoved: number }>(
       '/api/comparison/observations',
       { method: 'DELETE' },
+      { within: LONG_MS },
     ),
 
   importFeed: (file: File, fasciaCode: string) => {
@@ -1145,12 +1256,14 @@ export const api = {
     return request<FeedImportResult>(
       `/api/products/import-feed?fascia=${encodeURIComponent(fasciaCode)}`,
       { method: 'POST', body: form },
+      { within: LONG_MS },
     );
   },
 
   systemStatus: () => request<SystemStatus>('/api/admin/status'),
 
-  robotsCheck: () => request<RobotsCheckResult>('/api/admin/robots-check', { method: 'POST' }),
+  robotsCheck: () =>
+    request<RobotsCheckResult>('/api/admin/robots-check', { method: 'POST' }, { within: LONG_MS }),
 
   catalogues: () => request<CataloguesResponse>('/api/admin/catalogues'),
 
@@ -1158,7 +1271,7 @@ export const api = {
     request<ScrapeHealthResponse>(`/api/admin/scrape-health?days=${days}`),
 
   sitemapCheck: () =>
-    request<SitemapCheckResult>('/api/admin/sitemap-check', { method: 'POST' }),
+    request<SitemapCheckResult>('/api/admin/sitemap-check', { method: 'POST' }, { within: LONG_MS }),
 
   changes: (params: Record<string, string | number | null | undefined>) =>
     request<PriceChanges>(`/api/report/changes${qs(params)}`),
@@ -1182,7 +1295,7 @@ export const api = {
   schedule: () => request<SchedulerStatus>('/api/admin/schedule'),
 
   runNightly: () =>
-    request<{ feeds: string; scan: string }>('/api/admin/run-nightly', { method: 'POST' }),
+    request<{ feeds: string; scan: string }>('/api/admin/run-nightly', { method: 'POST' }, { within: LONG_MS }),
 
   /** The current or last feed collection, without starting one. */
   feedJob: () => request<FeedJob>('/api/admin/fetch-feeds'),
@@ -1192,29 +1305,46 @@ export const api = {
   /**
    * Collect the feeds and wait for the result. The server runs it as a
    * background job — a 388 MB feed takes minutes, longer than a request is
-   * held open — so this starts it, then asks every few seconds until it ends.
+   * held open — so this starts it, then asks every few seconds until it ends,
+   * or until nobody is looking (`left`), when it answers null. Started twice, it
+   * is one collection, and a feed already loaded is not loaded again unless that
+   * is what `force` asks for.
    */
   fetchFeeds: async (
-    force = false,
-    onProgress?: (job: FeedJob) => void,
-    options: { resume?: boolean } = {},
-  ): Promise<FeedIngestReport> => {
+    left: AbortSignal,
+    options: { force?: boolean; onProgress?: (job: FeedJob) => void; resume?: boolean } = {},
+  ): Promise<FeedIngestReport | null> => {
     let job = options.resume
       ? await request<FeedJob>('/api/admin/fetch-feeds')
-      : await request<FeedJob>(`/api/admin/fetch-feeds${force ? '?force=1' : ''}`, { method: 'POST' });
-    onProgress?.(job);
+      : await request<FeedJob>(
+          `/api/admin/fetch-feeds${options.force ? '?force=1' : ''}`,
+          { method: 'POST' },
+          { harmless: !options.force },
+        );
     while (job.running) {
-      await new Promise((resolve) => setTimeout(resolve, 2000));
+      options.onProgress?.(job);
+      await pause(2000);
+      if (left.aborted) return null;
       job = await request<FeedJob>('/api/admin/fetch-feeds');
-      onProgress?.(job);
     }
+    if (left.aborted) return null;
     if (job.error) throw new ApiError(job.error, 500);
-    if (!job.report) throw new ApiError('The feed collection finished without a report.', 500);
+    if (!job.report) {
+      // It was being done by the app itself, and a restarted one knows nothing of it.
+      throw new ApiError(
+        'The app restarted before every feed had been collected. Collect them again: one already loaded is not loaded twice.',
+        500,
+      );
+    }
     return job.report;
   },
 
   verifyCompetitor: (slug: string) =>
-    request<CompetitorVerification>(`/api/admin/verify-competitor/${slug}`, { method: 'POST' }),
+    request<CompetitorVerification>(
+      `/api/admin/verify-competitor/${slug}`,
+      { method: 'POST' },
+      { harmless: true, within: LONG_MS },
+    ),
 
   uploadLogo: (slug: string, file: File) => {
     const form = new FormData();
@@ -1235,9 +1365,8 @@ export const api = {
     request<{ results: LogoRefreshResult[]; fetched: number; failed: number; unchanged: number }>(
       `/api/competitors/refresh-logos${force ? '?force=1' : ''}`,
       { method: 'POST' },
+      { within: LONG_MS },
     ),
-
-
 
   matches: (status: string, fascia?: string | null) =>
     request<{ matches: MatchRow[]; total: number; fascia: { code: string; name: string } | null }>(
@@ -1259,10 +1388,7 @@ export const api = {
 
   alertSettings: () => request<AlertSettings>('/api/alerts/settings'),
   saveAlertSettings: (patch: Partial<AlertSettings>) =>
-    request<AlertSettings>('/api/alerts/settings', {
-      method: 'PUT',
-      body: JSON.stringify(patch),
-    }),
+    request<AlertSettings>('/api/alerts/settings', { method: 'PUT', body: JSON.stringify(patch) }, { harmless: true }),
   acknowledgeAlert: (id: number) =>
     request<{ alert: AlertRow }>(`/api/alerts/${id}/acknowledge`, { method: 'POST' }),
   acknowledgeAllAlerts: () =>
@@ -1276,15 +1402,17 @@ export const api = {
   competitors: () => request<{ competitors: Competitor[] }>('/api/competitors'),
   syncCompetitors: () => request<{ synced: { slug: string; action: string }[] }>('/api/competitors/sync', { method: 'POST' }),
   toggleCompetitor: (slug: string, enabled: boolean) =>
-    request<{ competitor: Competitor }>(`/api/competitors/${slug}`, {
-      method: 'PATCH',
-      body: JSON.stringify({ enabled }),
-    }),
+    request<{ competitor: Competitor }>(
+      `/api/competitors/${slug}`,
+      { method: 'PATCH', body: JSON.stringify({ enabled }) },
+      { harmless: true },
+    ),
   testUrl: (slug: string, url: string) =>
-    request<TestUrlResult>(`/api/competitors/${slug}/test-url`, {
-      method: 'POST',
-      body: JSON.stringify({ url }),
-    }),
+    request<TestUrlResult>(
+      `/api/competitors/${slug}/test-url`,
+      { method: 'POST', body: JSON.stringify({ url }) },
+      { harmless: true, within: LONG_MS },
+    ),
 
   runs: () => request<{ runs: ScrapeRun[]; activeRunId: number | null }>('/api/runs'),
   /** How far the latest check of every product has got. */
@@ -1293,7 +1421,8 @@ export const api = {
       runId != null ? `/api/runs/${runId}/progress` : '/api/runs/progress?kind=full',
     ),
   /** Clear every result of every check; our products and prices are kept. */
-  startAfresh: () => request<StartAfreshResult>('/api/admin/start-afresh?confirm=1', { method: 'POST' }),
+  startAfresh: () =>
+    request<StartAfreshResult>('/api/admin/start-afresh?confirm=1', { method: 'POST' }, { within: LONG_MS }),
   run: (id: number) => request<{ run: ScrapeRun; items: RunItem[] }>(`/api/runs/${id}`),
   startRun: (body: {
     mode: string;

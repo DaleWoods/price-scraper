@@ -1,5 +1,6 @@
 import { Router } from 'express';
 import { query } from '../db/pool.js';
+import { refuse } from '../middleware/refuse.js';
 import { env } from '../config/env.js';
 import { inspectRobots } from '../scraping/robots.js';
 import { surveySitemaps } from '../scraping/sitemap.js';
@@ -349,7 +350,7 @@ adminRouter.post('/verify-competitor/:slug', async (req, res, next) => {
   }
 });
 
-adminRouter.post('/robots-check', async (_req, res) => {
+adminRouter.post('/robots-check', async (_req, res, next) => {
   try {
     const competitors = await listCompetitors();
     const results: RobotsCheckRow[] = [];
@@ -396,7 +397,7 @@ adminRouter.post('/robots-check', async (_req, res) => {
       },
     });
   } catch (err) {
-    res.status(400).json({ error: (err as Error).message });
+    refuse(err, res, next);
   }
 });
 
@@ -416,7 +417,7 @@ export interface SitemapCheckRow {
   totalUrls?: number;
 }
 
-adminRouter.post('/sitemap-check', async (_req, res) => {
+adminRouter.post('/sitemap-check', async (_req, res, next) => {
   try {
     const competitors = await listCompetitors();
     const results: SitemapCheckRow[] = [];
@@ -448,6 +449,6 @@ adminRouter.post('/sitemap-check', async (_req, res) => {
       },
     });
   } catch (err) {
-    res.status(400).json({ error: (err as Error).message });
+    refuse(err, res, next);
   }
 });
